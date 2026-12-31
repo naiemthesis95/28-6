@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#F7F5F2" />
+  <title>28.6</title>
+  <style>
+    /* Minimal safety guard in case an offline preview blocks external CSS */
+    html, body { margin: 0; background: #F7F5F2; color: #161616; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .hidden { display: none !important; }
+  </style>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img data-logo src="logo.png" alt="28.6" class="logo-img logo-sm" />
+        <div>
+          <div class="brand-title">28.6</div>
+          <div class="brand-sub">Bliss &amp; Phool</div>
+        </div>
+      </div>
+      <button id="modeBadge" class="pill" type="button">Preview</button>
+    </header>
+
+    <!-- Sign-in Gate -->
+    <section id="authView" class="card auth-card">
+      <div class="auth-halo">
+        <img data-logo src="logo.png" alt="28.6 logo" class="logo-img logo-auth" />
+      </div>
+      <div class="auth-heading">Our quiet corner</div>
+      <div class="state-sub">A private space for just the two of us—no charts, no jargon, only closeness.</div>
+      <button id="googleSignInBtn" class="btn" type="button">Continue with Google</button>
+      <button id="previewBtn" class="btn secondary" type="button">Open Local Preview</button>
+    </section>
+
+    <!-- Main App -->
+    <main id="mainView" class="hidden main-stack">
+      <!-- Tab 1: Orbit -->
+      <section id="tabOrbit" class="tab-stack">
+        <div class="card orbit-hero">
+          <div class="orbit-ring-wrap">
+            <img id="orbitLogo" data-logo src="logo.png" alt="28.6 orbit" class="logo-img logo-orbit" />
+          </div>
+          <div id="weatherPill" class="weather-chip">Rhythm</div>
+          <div id="weatherTitle" class="state-label">Quiet / Rest Mode</div>
+          <div id="weatherDesc" class="state-sub">Slow down, keep it warm and easy.</div>
+
+          <div class="meta-row full-w mt-12">
+            <div class="meta-box">
+              <div class="meta-k">Rhythm Day</div>
+              <div id="cycleDayVal" class="meta-v">Day 1 of 28</div>
+            </div>
+            <div class="meta-box">
+              <div class="meta-k">Since June 28, 2024</div>
+              <div id="togetherVal" class="meta-v">—</div>
+            </div>
+          </div>
+
+          <div class="row-form full-w">
+            <input id="cycleStartInput" type="date" aria-label="Start of current rhythm" />
+            <button id="saveCycleBtn" class="btn compact" type="button">Reset Day 1</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <span class="section-title">Care Signals</span>
+            <span class="small-muted">One tap</span>
+          </div>
+          <div id="signalsBox" class="signals"></div>
+          <div id="lastSignalText" class="small-muted mt-10">No signal sent yet.</div>
+        </div>
+
+        <div class="card">
+          <div class="section-head">
+            <span class="section-title">Next Meeting</span>
+            <span class="small-muted">Countdown</span>
+          </div>
+          <div class="row-form mt-0">
+            <input id="nextMeetInput" type="date" aria-label="Next meeting date" />
+            <button id="saveMeetBtn" class="btn compact" type="button">Save</button>
+          </div>
+          <div id="meetCountdown" class="meet-val mt-12">Set your next date together</div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Notes -->
+      <section id="tabNotes" class="hidden tab-stack">
+        <div class="card">
+          <div class="section-head">
+            <span class="section-title">Pocket Notes</span>
+            <span class="small-muted">Open when</span>
+          </div>
+          <div class="note-composer">
+            <select id="noteTag" class="note-tag">
+              <option value="Anytime">Anytime</option>
+              <option value="Day 1">Day 1</option>
+              <option value="Rough shift">Rough shift</option>
+              <option value="Next visit">Next visit</option>
+            </select>
+            <div class="row-form mt-8">
+              <input id="noteInput" type="text" placeholder="Leave a quiet note..." />
+              <button id="addNoteBtn" class="btn compact" type="button">Send</button>
+            </div>
+          </div>
+          <div id="notesList" class="mt-12"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Us -->
+      <section id="tabUs" class="hidden tab-stack">
+        <div class="card">
+          <div class="seg" id="profileSeg">
+            <button type="button" data-who="phool" class="active">Phool</button>
+            <button type="button" data-who="bliss">Bliss</button>
+            <button type="button" data-who="shared">Shared</button>
+          </div>
+
+          <div id="accordions" class="mt-14">
+            <details open>
+              <summary>Sizes &amp; Fits<span>+</span></summary>
+              <textarea id="field_sizes" rows="2" placeholder="Ring, shoe, hoodie fit, jewelry notes..."></textarea>
+            </details>
+            <details>
+              <summary>Go-To Orders<span>+</span></summary>
+              <textarea id="field_orders" rows="2" placeholder="Tea/coffee, comfort food, snacks..."></textarea>
+            </details>
+            <details>
+              <summary>Comfort Protocol<span>+</span></summary>
+              <textarea id="field_comfort" rows="2" placeholder="What helps on hard days, hard nos..."></textarea>
+            </details>
+            <details>
+              <summary>Little Notes to Remember<span>+</span></summary>
+              <textarea id="field_trivia" rows="2" placeholder="Quotes, inside jokes, things mentioned on call..."></textarea>
+            </details>
+          </div>
+
+          <button id="saveProfileBtn" class="btn mt-14" type="button">Save to Our Corner</button>
+        </div>
+      </section>
+    </main>
+
+    <nav id="bottomNav" class="nav hidden">
+      <button type="button" data-tab="orbit" class="active">Orbit</button>
+      <button type="button" data-tab="notes">Notes</button>
+      <button type="button" data-tab="us">Us</button>
+    </nav>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
