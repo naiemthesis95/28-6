@@ -1,16 +1,24 @@
 //@ts-nocheck
 const FIREBASE_CONFIG = {
-  apiKey: "",
-  authDomain: "",
-  databaseURL: "",
-  projectId: "",
-  appId: ""
+  apiKey: "AIzaSyBBxuvfUMQxVAiRHHUjDA5C2jcOMZouYzc",
+  authDomain: "project-350370307057127078.firebaseapp.com",
+  databaseURL: "PASTE_YOUR_REALTIME_DATABASE_URL_HERE",
+  projectId: "project-350370307057127078",
+  storageBucket: "project-350370307057127078.firebasestorage.app",
+  messagingSenderId: "43930809428",
+  appId: "1:43930809428:web:03b1791a3a9b90c02de9c1"
 };
 
+// Replace with your and Phool's exact Gmail addresses
 const ALLOWED_EMAILS = [
-  "YOUR_EMAIL@gmail.com",
-  "HER_EMAIL@gmail.com"
+  "naiem.thesis@gmail.com",
+  "bazilajawaid40@gmail.com"
 ];
+
+// Updated Firebase v13.5.1 CDN imports (replaces the 10.12.2 URLs inside initFirebaseIfReady)
+// https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js
+// https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js
+// https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js
 
 const CARE_SIGNALS = [
   "Voice note please",
