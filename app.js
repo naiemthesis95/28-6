@@ -9,10 +9,10 @@ const FIREBASE_CONFIG = {
   appId: "1:43930809428:web:03b1791a3a9b90c02de9c1"
 };
 
-const ALLOWED_EMAILS = [
-  "YOUR_EMAIL@gmail.com",
-  "HER_EMAIL@gmail.com"
-].map((e) => e.trim().toLowerCase());
+// Replace both placeholders with your lowercase emails
+const OWNER_EMAIL = "your.email@gmail.com".trim().toLowerCase();
+const PARTNER_EMAIL = "her.email@gmail.com".trim().toLowerCase();
+const ALLOWED_EMAILS = [OWNER_EMAIL, PARTNER_EMAIL];
 
 const CARE_SIGNALS = [
   "Voice note please",
@@ -22,26 +22,26 @@ const CARE_SIGNALS = [
   "Missing you"
 ];
 
-const STORAGE_KEY = "28_6_state_v1";
 const MET_DATE = new Date("2024-06-28T00:00:00");
 
-let currentWho = "phool";
+let currentUserRole = "bliss"; // "bliss" | "phool"
+let currentCorner = "bliss";   // "bliss" | "phool" | "shared"
 let dbRef = null;
-let isCloud = false;
 let fbSet = null;
+let authSignOut = null;
 
-let state = loadLocal() || {
+let state = {
   cycleStart: new Date().toISOString().slice(0, 10),
   cycleLength: 28,
   quietDays: 6,
   nextMeet: "",
   lastSignal: null,
   notes: [
-    { id: "1", tag: "Day 1", text: "Warm tea, zero rush, I'm right here.", at: "Pinned" }
+    { id: "1", tag: "Day 1", by: "Shared", text: "Warm tea, zero rush, I'm right here.", at: "Pinned" }
   ],
   profiles: {
-    phool: { sizes: "", orders: "", comfort: "", trivia: "" },
     bliss: { sizes: "", orders: "", comfort: "", trivia: "" },
+    phool: { sizes: "", orders: "", comfort: "", trivia: "" },
     shared: { sizes: "", orders: "", comfort: "", trivia: "" }
   }
 };
@@ -75,26 +75,14 @@ document.querySelectorAll("img[data-logo]").forEach((img) => {
   });
 });
 
-function loadLocal() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
 function saveState() {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {}
-  if (isCloud && dbRef && fbSet) {
+  if (dbRef && fbSet) {
     fbSet(dbRef, state).catch(() => {});
   }
 }
 
 function getCycleDay() {
-  const start = new Date(state.cycleStart + "T00:00:00");
+  const start = new Date((state.cycleStart || "2026-01-01") + "T00:00:00");
   const now = new Date();
   const diff = Math.floor((now - start) / 86400000);
   const len = state.cycleLength || 28;
@@ -145,7 +133,8 @@ function renderOrbit() {
 
   const sigText = document.getElementById("lastSignalText");
   if (state.lastSignal) {
-    sigText.textContent = `Latest: "${state.lastSignal.label}" (${state.lastSignal.time})`;
+    const sender = state.lastSignal.by ? `${state.lastSignal.by} · ` : "";
+    sigText.textContent = `Latest: ${sender}"${state.lastSignal.label}" (${state.lastSignal.time})`;
   }
 }
 
@@ -159,7 +148,7 @@ function renderSignals() {
     btn.textContent = label;
     btn.addEventListener("click", () => {
       const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      state.lastSignal = { label, time: now };
+      state.lastSignal = { label, time: now, by: currentUserRole === "phool" ? "Phool" : "Bliss" };
       saveState();
       renderSignals();
       renderOrbit();
@@ -174,16 +163,33 @@ function renderNotes() {
   (state.notes || []).forEach((n) => {
     const item = document.createElement("div");
     item.className = "note-item";
+    const who = n.by ? `${n.by} · ` : "";
     item.innerHTML = `
       <div>${escapeHtml(n.text)}</div>
-      <div class="note-meta">${escapeHtml(n.tag)} · ${escapeHtml(n.at || "")}</div>
+      <div class="note-meta">${escapeHtml(who + n.tag)} · ${escapeHtml(n.at || "")}</div>
     `;
     list.appendChild(item);
   });
 }
 
+function syncCornerButtons() {
+  document.querySelectorAll("#profileSeg button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.who === currentCorner);
+  });
+  const banner = document.getElementById("cornerBanner");
+  if (currentCorner === currentUserRole) {
+    banner.textContent = `Your corner (${currentUserRole === "phool" ? "Phool" : "Bliss"}) — edits sync to our shared space.`;
+  } else if (currentCorner === "shared") {
+    banner.textContent = "Shared room — both of you can update this together.";
+  } else {
+    banner.textContent = `${currentCorner === "phool" ? "Phool's" : "Bliss's"} corner — viewing from your signed-in session.`;
+  }
+}
+
 function renderProfile() {
-  const p = state.profiles[currentWho] || {};
+  syncCornerButtons();
+  const profiles = state.profiles || {};
+  const p = profiles[currentCorner] || {};
   document.getElementById("field_sizes").value = p.sizes || "";
   document.getElementById("field_orders").value = p.orders || "";
   document.getElementById("field_comfort").value = p.comfort || "";
@@ -200,11 +206,19 @@ function escapeHtml(str) {
   }[m]));
 }
 
-function enterApp(label) {
+function enterApp(role) {
+  currentUserRole = role;
+  currentCorner = role; // Opens straight into your own corner when switching to Corners
+
   document.getElementById("authView").classList.add("hidden");
   document.getElementById("mainView").classList.remove("hidden");
   document.getElementById("bottomNav").classList.remove("hidden");
+  document.getElementById("signOutBtn").classList.remove("hidden");
+
+  const label = role === "phool" ? "Phool" : "Bliss";
   document.getElementById("modeBadge").textContent = label;
+  document.getElementById("roleSubtitle").textContent = `Signed in as ${label}`;
+
   renderOrbit();
   renderSignals();
   renderNotes();
@@ -224,9 +238,8 @@ document.querySelectorAll("#bottomNav button").forEach((btn) => {
 
 document.querySelectorAll("#profileSeg button").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("#profileSeg button").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    currentWho = btn.dataset.who;
+    currentCorner = btn.dataset.who;
+    document.getElementById("saveStatus").textContent = "";
     renderProfile();
   });
 });
@@ -251,9 +264,11 @@ document.getElementById("addNoteBtn").addEventListener("click", () => {
   const text = input.value.trim();
   if (!text) return;
   const tag = document.getElementById("noteTag").value;
+  state.notes = Array.isArray(state.notes) ? state.notes : [];
   state.notes.unshift({
     id: String(Date.now()),
     tag,
+    by: currentUserRole === "phool" ? "Phool" : "Bliss",
     text,
     at: new Date().toLocaleDateString()
   });
@@ -263,26 +278,32 @@ document.getElementById("addNoteBtn").addEventListener("click", () => {
 });
 
 document.getElementById("saveProfileBtn").addEventListener("click", () => {
-  state.profiles[currentWho] = {
+  state.profiles = state.profiles || { bliss: {}, phool: {}, shared: {} };
+  state.profiles[currentCorner] = {
     sizes: document.getElementById("field_sizes").value,
     orders: document.getElementById("field_orders").value,
     comfort: document.getElementById("field_comfort").value,
     trivia: document.getElementById("field_trivia").value
   };
   saveState();
+  document.getElementById("saveStatus").textContent = "Saved to Realtime Database.";
 });
 
-document.getElementById("previewBtn").addEventListener("click", () => enterApp("Local"));
-
-async function initFirebaseIfReady() {
-  const hasFirebase = Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.databaseURL);
-  if (!hasFirebase) {
-    document.getElementById("googleSignInBtn").addEventListener("click", () => {
-      alert("Add your Firebase config inside FIREBASE_CONFIG first, or tap Open Local Preview.");
-    });
-    return;
+document.getElementById("signOutBtn").addEventListener("click", async () => {
+  if (authSignOut) {
+    await authSignOut().catch(() => {});
   }
+  dbRef = null;
+  document.getElementById("mainView").classList.add("hidden");
+  document.getElementById("bottomNav").classList.add("hidden");
+  document.getElementById("signOutBtn").classList.add("hidden");
+  document.getElementById("authView").classList.remove("hidden");
+  document.getElementById("modeBadge").textContent = "Private";
+  document.getElementById("roleSubtitle").textContent = "Bliss & Phool";
+  document.getElementById("authStatus").textContent = "";
+});
 
+async function initAuthAndSync() {
   const { initializeApp } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js");
   const {
     getAuth,
@@ -294,13 +315,15 @@ async function initFirebaseIfReady() {
   } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
   const { getDatabase, ref, set, onValue } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
 
-  fbSet = set;
   const app = initializeApp(FIREBASE_CONFIG);
   const auth = getAuth(app);
   const db = getDatabase(app);
   const provider = new GoogleAuthProvider();
+  fbSet = set;
+  authSignOut = () => signOut(auth);
 
   document.getElementById("googleSignInBtn").addEventListener("click", async () => {
+    document.getElementById("authStatus").textContent = "Opening Google Sign-In...";
     try {
       await signInWithPopup(auth, provider);
     } catch {
@@ -312,25 +335,34 @@ async function initFirebaseIfReady() {
     if (!user) return;
     const email = (user.email || "").trim().toLowerCase();
     if (!user.emailVerified || !ALLOWED_EMAILS.includes(email)) {
-      isCloud = false;
       dbRef = null;
       await signOut(auth).catch(() => {});
-      alert("This 28.6 space is only for the two of us.");
+      document.getElementById("authStatus").textContent = "This 28.6 space is only for the two of us.";
       return;
     }
-    isCloud = true;
+
+    const role = email === PARTNER_EMAIL ? "phool" : "bliss";
     dbRef = ref(db, "our_space");
     onValue(dbRef, (snap) => {
       if (snap.exists()) {
-        state = { ...state, ...snap.val() };
+        const remote = snap.val() || {};
+        state = {
+          ...state,
+          ...remote,
+          profiles: {
+            ...state.profiles,
+            ...(remote.profiles || {})
+          }
+        };
         renderOrbit();
         renderSignals();
         renderNotes();
         renderProfile();
       }
     });
-    enterApp("Synced");
+
+    enterApp(role);
   });
 }
 
-initFirebaseIfReady();
+initAuthAndSync();
