@@ -1,0 +1,65 @@
+name: Build 28.6 Android APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Scaffold Capacitor WebView wrapper
+        run: |
+          mkdir -p apk-app/www
+          cd apk-app
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.blissphool.twentyightsix",
+            "appName": "28.6",
+            "webDir": "www",
+            "server": {
+              "url": "https://naiemthesis95.github.io/28.6/",
+              "cleartext": false
+            }
+          }
+          EOF
+
+          cat << 'EOF' > www/index.html
+          <!DOCTYPE html>
+          <html><head><meta charset="utf-8"><title>28.6</title></head><body></body></html>
+          EOF
+
+          npx cap add android
+          npx cap sync android
+
+      - name: Build Debug APK
+        working-directory: apk-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 28-6-debug-apk
+          path: apk-app/android/app/build/outputs/apk/debug/app-debug.apk
