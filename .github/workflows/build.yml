@@ -52,6 +52,19 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      - name: Apply exact logo.png as Android launcher icon
+        run: |
+          if [ ! -f logo.png ]; then
+            echo "logo.png not found in repository root"
+            exit 1
+          fi
+          rm -rf apk-app/android/app/src/main/res/mipmap-anydpi-v26
+          for dir in apk-app/android/app/src/main/res/mipmap-*; do
+            cp logo.png "$dir/ic_launcher.png"
+            cp logo.png "$dir/ic_launcher_round.png"
+            cp logo.png "$dir/ic_launcher_foreground.png" 2>/dev/null || true
+          done
+
       - name: Build Debug APK
         working-directory: apk-app/android
         run: |
