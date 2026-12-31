@@ -2,23 +2,17 @@
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyBBxuvfUMQxVAiRHHUjDA5C2jcOMZouYzc",
   authDomain: "project-350370307057127078.firebaseapp.com",
-  databaseURL: "PASTE_YOUR_REALTIME_DATABASE_URL_HERE",
+  databaseURL: "https://project-350370307057127078-default-rtdb.firebaseio.com",
   projectId: "project-350370307057127078",
   storageBucket: "project-350370307057127078.firebasestorage.app",
   messagingSenderId: "43930809428",
   appId: "1:43930809428:web:03b1791a3a9b90c02de9c1"
 };
 
-// Replace with your and Phool's exact Gmail addresses
 const ALLOWED_EMAILS = [
-  "naiem.thesis@gmail.com",
-  "bazilajawaid40@gmail.com"
-];
-
-// Updated Firebase v13.5.1 CDN imports (replaces the 10.12.2 URLs inside initFirebaseIfReady)
-// https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js
-// https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js
-// https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js
+  "YOUR_EMAIL@gmail.com",
+  "HER_EMAIL@gmail.com"
+].map((e) => e.trim().toLowerCase());
 
 const CARE_SIGNALS = [
   "Voice note please",
@@ -52,7 +46,6 @@ let state = loadLocal() || {
   }
 };
 
-// Keep logo rendering reliable if logo.png is missing in local preview
 document.querySelectorAll("img[data-logo]").forEach((img) => {
   img.addEventListener("error", () => {
     if (img.dataset.fallbackApplied) return;
@@ -290,9 +283,16 @@ async function initFirebaseIfReady() {
     return;
   }
 
-  const { initializeApp } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js");
-  const { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, onAuthStateChanged } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js");
-  const { getDatabase, ref, set, onValue } = await import("https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js");
+  const { initializeApp } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js");
+  const {
+    getAuth,
+    GoogleAuthProvider,
+    signInWithPopup,
+    signInWithRedirect,
+    signOut,
+    onAuthStateChanged
+  } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
+  const { getDatabase, ref, set, onValue } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
 
   fbSet = set;
   const app = initializeApp(FIREBASE_CONFIG);
@@ -308,12 +308,14 @@ async function initFirebaseIfReady() {
     }
   });
 
-  onAuthStateChanged(auth, (user) => {
+  onAuthStateChanged(auth, async (user) => {
     if (!user) return;
-    const email = (user.email || "").toLowerCase();
-    const allowed = ALLOWED_EMAILS.map((e) => e.toLowerCase());
-    if (!allowed.includes(email)) {
-      alert("This space is restricted to two accounts.");
+    const email = (user.email || "").trim().toLowerCase();
+    if (!user.emailVerified || !ALLOWED_EMAILS.includes(email)) {
+      isCloud = false;
+      dbRef = null;
+      await signOut(auth).catch(() => {});
+      alert("This 28.6 space is only for the two of us.");
       return;
     }
     isCloud = true;
