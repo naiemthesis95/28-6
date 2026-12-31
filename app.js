@@ -9,9 +9,8 @@ const FIREBASE_CONFIG = {
   appId: "1:43930809428:web:03b1791a3a9b90c02de9c1"
 };
 
-// Replace both placeholders with your lowercase emails
-const OWNER_EMAIL = "your.email@gmail.com".trim().toLowerCase();
-const PARTNER_EMAIL = "her.email@gmail.com".trim().toLowerCase();
+const OWNER_EMAIL = "naiem.thesis@gmail.com";
+const PARTNER_EMAIL = "bazilajawaid40@gmail.com";
 const ALLOWED_EMAILS = [OWNER_EMAIL, PARTNER_EMAIL];
 
 const CARE_SIGNALS = [
@@ -29,6 +28,7 @@ let currentCorner = "bliss";   // "bliss" | "phool" | "shared"
 let dbRef = null;
 let fbSet = null;
 let authSignOut = null;
+let unsubscribeDb = null;
 
 let state = {
   cycleStart: new Date().toISOString().slice(0, 10),
@@ -75,9 +75,17 @@ document.querySelectorAll("img[data-logo]").forEach((img) => {
   });
 });
 
+function setAuthStatus(msg) {
+  const el = document.getElementById("authStatus");
+  if (el) el.textContent = msg;
+}
+
 function saveState() {
   if (dbRef && fbSet) {
-    fbSet(dbRef, state).catch(() => {});
+    fbSet(dbRef, state).catch((err) => {
+      const saveEl = document.getElementById("saveStatus");
+      if (saveEl) saveEl.textContent = `Sync error: ${err?.code || "permission-denied"}`;
+    });
   }
 }
 
@@ -208,7 +216,7 @@ function escapeHtml(str) {
 
 function enterApp(role) {
   currentUserRole = role;
-  currentCorner = role; // Opens straight into your own corner when switching to Corners
+  currentCorner = role;
 
   document.getElementById("authView").classList.add("hidden");
   document.getElementById("mainView").classList.remove("hidden");
@@ -218,6 +226,7 @@ function enterApp(role) {
   const label = role === "phool" ? "Phool" : "Bliss";
   document.getElementById("modeBadge").textContent = label;
   document.getElementById("roleSubtitle").textContent = `Signed in as ${label}`;
+  setAuthStatus("");
 
   renderOrbit();
   renderSignals();
@@ -290,17 +299,21 @@ document.getElementById("saveProfileBtn").addEventListener("click", () => {
 });
 
 document.getElementById("signOutBtn").addEventListener("click", async () => {
+  if (typeof unsubscribeDb === "function") {
+    unsubscribeDb();
+    unsubscribeDb = null;
+  }
+  dbRef = null;
   if (authSignOut) {
     await authSignOut().catch(() => {});
   }
-  dbRef = null;
   document.getElementById("mainView").classList.add("hidden");
   document.getElementById("bottomNav").classList.add("hidden");
   document.getElementById("signOutBtn").classList.add("hidden");
   document.getElementById("authView").classList.remove("hidden");
   document.getElementById("modeBadge").textContent = "Private";
   document.getElementById("roleSubtitle").textContent = "Bliss & Phool";
-  document.getElementById("authStatus").textContent = "";
+  setAuthStatus("");
 });
 
 async function initAuthAndSync() {
@@ -310,6 +323,7 @@ async function initAuthAndSync() {
     GoogleAuthProvider,
     signInWithPopup,
     signInWithRedirect,
+    getRedirectResult,
     signOut,
     onAuthStateChanged
   } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
@@ -319,15 +333,24 @@ async function initAuthAndSync() {
   const auth = getAuth(app);
   const db = getDatabase(app);
   const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
   fbSet = set;
   authSignOut = () => signOut(auth);
 
+  getRedirectResult(auth).catch((err) => {
+    if (err?.code) setAuthStatus(`Sign-in error: ${err.code}`);
+  });
+
   document.getElementById("googleSignInBtn").addEventListener("click", async () => {
-    document.getElementById("authStatus").textContent = "Opening Google Sign-In...";
+    setAuthStatus("Opening Google Sign-In...");
     try {
       await signInWithPopup(auth, provider);
-    } catch {
-      await signInWithRedirect(auth, provider);
+    } catch (popupErr) {
+      try {
+        await signInWithRedirect(auth, provider);
+      } catch (redirErr) {
+        setAuthStatus(`Sign-in error: ${redirErr?.code || popupErr?.code || "auth-failed"}`);
+      }
     }
   });
 
@@ -337,29 +360,37 @@ async function initAuthAndSync() {
     if (!user.emailVerified || !ALLOWED_EMAILS.includes(email)) {
       dbRef = null;
       await signOut(auth).catch(() => {});
-      document.getElementById("authStatus").textContent = "This 28.6 space is only for the two of us.";
+      setAuthStatus(`Not allowed: ${email || "unknown account"}`);
       return;
     }
 
     const role = email === PARTNER_EMAIL ? "phool" : "bliss";
     dbRef = ref(db, "our_space");
-    onValue(dbRef, (snap) => {
-      if (snap.exists()) {
-        const remote = snap.val() || {};
-        state = {
-          ...state,
-          ...remote,
-          profiles: {
-            ...state.profiles,
-            ...(remote.profiles || {})
-          }
-        };
-        renderOrbit();
-        renderSignals();
-        renderNotes();
-        renderProfile();
+    if (typeof unsubscribeDb === "function") unsubscribeDb();
+
+    unsubscribeDb = onValue(
+      dbRef,
+      (snap) => {
+        if (snap.exists()) {
+          const remote = snap.val() || {};
+          state = {
+            ...state,
+            ...remote,
+            profiles: {
+              ...state.profiles,
+              ...(remote.profiles || {})
+            }
+          };
+          renderOrbit();
+          renderSignals();
+          renderNotes();
+          renderProfile();
+        }
+      },
+      (err) => {
+        document.getElementById("saveStatus").textContent = `Read error: ${err?.code || "permission-denied"}`;
       }
-    });
+    );
 
     enterApp(role);
   });
