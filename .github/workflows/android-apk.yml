@@ -54,13 +54,28 @@ jobs:
           if [ ! -f package.json ]; then
             npm init -y >/dev/null 2>&1
           fi
-          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/browser@6 @capacitor/app@6
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
             npx cap init "28.6" "com.naiem.corner286" --web-dir www
           fi
           if [ ! -d android ]; then
             npx cap add android
           fi
+          python3 - <<'PY'
+          from pathlib import Path
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          text = manifest.read_text(encoding="utf-8")
+          intent_filter = """
+            <intent-filter>
+              <action android:name="android.intent.action.VIEW" />
+              <category android:name="android.intent.category.DEFAULT" />
+              <category android:name="android.intent.BROWSABLE" />
+              <data android:scheme="com.naiem.corner286" android:host="auth" />
+            </intent-filter>
+          </activity>"""
+          if "com.naiem.corner286" not in text and "</activity>" in text:
+              manifest.write_text(text.replace("</activity>", intent_filter, 1), encoding="utf-8")
+          PY
           npx cap sync android
 
       - name: Sync logo.png into Android launcher mipmaps
