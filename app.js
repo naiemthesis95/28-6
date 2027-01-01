@@ -30,6 +30,7 @@ const MILESTONES = [
 let currentUserRole = "bliss"; // "bliss" | "phool"
 let currentCorner = "bliss";   // "bliss" | "phool" | "shared"
 let activeEmailKey = "";
+let calViewDate = new Date();
 let dbRef = null;
 let fbSet = null;
 let authSignOut = null;
@@ -40,6 +41,7 @@ let state = {
   cycleStart: new Date().toISOString().slice(0, 10),
   cycleLength: 28,
   quietDays: 6,
+  cycleHistory: [], // array of { date: "YYYY-MM-DD", by: "Bliss" | "Phool" }
   nextMeet: "",
   lastSignal: null,
   notes: [
@@ -81,18 +83,69 @@ document.querySelectorAll("img[data-logo]").forEach((img) => {
   });
 });
 
+function sanitizeForFirebase(val) {
+  if (val === undefined || val === null) return null;
+  if (Array.isArray(val)) return val.map(sanitizeForFirebase).filter((x) => x !== undefined);
+  if (typeof val === "object") {
+    const out = {};
+    Object.keys(val).forEach((k) => {
+      const clean = sanitizeForFirebase(val[k]);
+      if (clean !== undefined) out[k] = clean;
+    });
+    return out;
+  }
+  return val;
+}
+
+function normalizeState(raw) {
+  const safe = raw && typeof raw === "object" ? raw : {};
+  const history = Array.isArray(safe.cycleHistory)
+    ? safe.cycleHistory.filter((item) => item && item.date).slice(0, 24)
+    : [];
+  const notes = Array.isArray(safe.notes)
+    ? safe.notes.filter((n) => n && typeof n.text === "string").slice(0, 100)
+    : state.notes;
+
+  return {
+    cycleStart: safe.cycleStart || new Date().toISOString().slice(0, 10),
+    cycleLength: Number(safe.cycleLength) || 28,
+    quietDays: Number(safe.quietDays) || 6,
+    cycleHistory: history,
+    nextMeet: safe.nextMeet || "",
+    lastSignal: safe.lastSignal || null,
+    notes,
+    profiles: {
+      bliss: { sizes: "", orders: "", comfort: "", trivia: "", ...(safe.profiles?.bliss || {}) },
+      phool: { sizes: "", orders: "", comfort: "", trivia: "", ...(safe.profiles?.phool || {}) },
+      shared: { sizes: "", orders: "", comfort: "", trivia: "", ...(safe.profiles?.shared || {}) }
+    }
+  };
+}
+
 function showToast(msg) {
   const el = document.getElementById("toast");
   if (!el) return;
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 2000);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2300);
 }
 
 function setAuthStatus(msg) {
   const el = document.getElementById("authStatus");
   if (el) el.textContent = msg;
+}
+
+function setSyncBanner(msg) {
+  const el = document.getElementById("syncBanner");
+  if (!el) return;
+  if (!msg) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.classList.remove("hidden");
+  el.textContent = msg;
 }
 
 function cacheKey(email) {
@@ -109,7 +162,7 @@ function writeLocalCache() {
 function readLocalCache(email) {
   try {
     const raw = localStorage.getItem(cacheKey(email));
-    return raw ? JSON.parse(raw) : null;
+    return raw ? normalizeState(JSON.parse(raw)) : null;
   } catch {
     return null;
   }
@@ -124,26 +177,78 @@ function clearLocalCaches() {
 }
 
 function saveState(toastMsg = "Saved") {
+  state = normalizeState(state);
   writeLocalCache();
+
   if (dbRef && fbSet) {
-    fbSet(dbRef, state)
-      .then(() => showToast(toastMsg))
+    const payload = sanitizeForFirebase(state);
+    fbSet(dbRef, payload)
+      .then(() => {
+        setSyncBanner("");
+        showToast(toastMsg);
+      })
       .catch((err) => {
+        const code = err?.code || "permission-denied";
+        setSyncBanner(
+          `Firebase sync blocked (${code}). Confirm Realtime Database Rules allow ${activeEmailKey || "your email"} on /our_space.`
+        );
         const saveEl = document.getElementById("saveStatus");
-        if (saveEl) saveEl.textContent = `Sync error: ${err?.code || "permission-denied"}`;
-        showToast("Saved locally (check sync)");
+        if (saveEl) saveEl.textContent = `Sync error: ${code}`;
+        showToast(`Sync error: ${code}`);
       });
   } else {
     showToast(toastMsg);
   }
 }
 
-function getCycleDay() {
-  const start = new Date((state.cycleStart || "2026-01-01") + "T00:00:00");
-  const now = new Date();
-  const diff = Math.floor((now - start) / 86400000);
-  const len = state.cycleLength || 28;
-  return ((diff % len) + len) % len + 1;
+function parseIsoDate(iso) {
+  const [y, m, d] = String(iso || "").split("-").map(Number);
+  if (!y || !m || !d) return null;
+  return new Date(y, m - 1, d);
+}
+
+function formatIsoDate(dateObj) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, "0");
+  const d = String(dateObj.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getAverageCycleLength() {
+  const dates = [...new Set((state.cycleHistory || []).map((x) => x.date).filter(Boolean))].sort();
+  if (dates.length < 2) return Number(state.cycleLength) || 28;
+  const gaps = [];
+  for (let i = 1; i < dates.length; i++) {
+    const a = parseIsoDate(dates[i - 1]);
+    const b = parseIsoDate(dates[i]);
+    if (!a || !b) continue;
+    const diff = Math.round((b - a) / 86400000);
+    if (diff >= 18 && diff <= 45) gaps.push(diff);
+  }
+  if (!gaps.length) return Number(state.cycleLength) || 28;
+  return Math.round(gaps.reduce((sum, n) => sum + n, 0) / gaps.length);
+}
+
+function getCycleDayForDate(targetDate) {
+  const start = parseIsoDate(state.cycleStart) || new Date();
+  const dayStart = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  const dayTarget = new Date(targetDate.getFullYear(), targetDate.getMonth(), targetDate.getDate());
+  const diff = Math.floor((dayTarget - dayStart) / 86400000);
+  const len = getAverageCycleLength();
+  return (((diff % len) + len) % len) + 1;
+}
+
+function phaseMeta(day, quietDays) {
+  if (day <= quietDays) {
+    return { key: "rest", label: "Quiet / Rest Mode", desc: "Slow down, keep it warm and easy." };
+  }
+  if (day <= 12) {
+    return { key: "light", label: "Light / Clear", desc: "Energy is gradually returning." };
+  }
+  if (day <= 17) {
+    return { key: "warm", label: "Ovulation / Warm", desc: "Mid-rhythm window—warm and open." };
+  }
+  return { key: "cloudy", label: "Cloudy / Sensitive", desc: "Extra patience, softer plans, zero pressure." };
 }
 
 function getNextMilestoneText() {
@@ -151,7 +256,6 @@ function getNextMilestoneText() {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const candidates = [];
 
-  // Next 28th monthly check-in
   let monthCheck = new Date(today.getFullYear(), today.getMonth(), 28);
   if (monthCheck < today) monthCheck = new Date(today.getFullYear(), today.getMonth() + 1, 28);
   candidates.push({ label: "Monthly 28th check-in", date: monthCheck });
@@ -168,10 +272,67 @@ function getNextMilestoneText() {
   return days === 0 ? `Today: ${next.label}` : `Next milestone: ${next.label} in ${days}d`;
 }
 
+function recordCycleStart(isoDate, toastMsg = "Day 1 logged") {
+  if (!parseIsoDate(isoDate)) return;
+  const who = currentUserRole === "phool" ? "Phool" : "Bliss";
+  const existing = (state.cycleHistory || []).filter((x) => x.date !== isoDate);
+  existing.unshift({ date: isoDate, by: who });
+  existing.sort((a, b) => b.date.localeCompare(a.date));
+
+  state.cycleStart = isoDate;
+  state.cycleHistory = existing.slice(0, 24);
+  state.cycleLength = getAverageCycleLength();
+
+  saveState(toastMsg);
+  renderOrbit();
+  renderCycleHistory();
+  renderCalendar();
+}
+
+function renderCycleHistory() {
+  const list = document.getElementById("cycleHistoryList");
+  const avgEl = document.getElementById("cycleAvgLabel");
+  const avg = getAverageCycleLength();
+  avgEl.textContent = `Avg ${avg}d`;
+
+  const items = state.cycleHistory || [];
+  list.innerHTML = "";
+
+  if (!items.length) {
+    list.innerHTML = `<div class="empty-state">No previous Day 1 entries saved yet. Use Log Day 1 above to build history.</div>`;
+    return;
+  }
+
+  items.slice(0, 6).forEach((entry) => {
+    const row = document.createElement("div");
+    row.className = "history-row";
+    row.innerHTML = `
+      <div>
+        <strong>${escapeHtml(entry.date)}</strong>
+        <span class="small-muted"> · ${escapeHtml(entry.by || "Shared")}</span>
+      </div>
+      <button type="button" class="mini-btn" data-remove="${escapeHtml(entry.date)}">Remove</button>
+    `;
+    row.querySelector("[data-remove]")?.addEventListener("click", () => {
+      state.cycleHistory = (state.cycleHistory || []).filter((x) => x.date !== entry.date);
+      if (state.cycleStart === entry.date && state.cycleHistory[0]) {
+        state.cycleStart = state.cycleHistory[0].date;
+      }
+      state.cycleLength = getAverageCycleLength();
+      saveState("Entry removed");
+      renderOrbit();
+      renderCycleHistory();
+      renderCalendar();
+    });
+    list.appendChild(row);
+  });
+}
+
 function renderOrbit() {
-  const day = getCycleDay();
-  const len = state.cycleLength || 28;
-  const quiet = state.quietDays || 6;
+  const len = getAverageCycleLength();
+  const day = getCycleDayForDate(new Date());
+  const quiet = Number(state.quietDays) || 6;
+  const phase = phaseMeta(day, quiet);
 
   document.getElementById("cycleDayVal").textContent = `Day ${day} of ${len}`;
 
@@ -182,31 +343,19 @@ function renderOrbit() {
   const deg = ((day - 1) / len) * 360;
   document.getElementById("orbitLogo").style.transform = `rotate(${deg.toFixed(1)}deg)`;
 
-  const titleEl = document.getElementById("weatherTitle");
-  const descEl = document.getElementById("weatherDesc");
-
-  if (day <= quiet) {
-    titleEl.textContent = "Quiet / Rest Mode";
-    descEl.textContent = "Slow down, keep it warm and easy.";
-  } else if (day <= 12) {
-    titleEl.textContent = "Light / Clear";
-    descEl.textContent = "Energy is gradually returning.";
-  } else if (day <= 18) {
-    titleEl.textContent = "Bright / Warm";
-    descEl.textContent = "Usually a little more open and energized.";
-  } else {
-    titleEl.textContent = "Cloudy / Sensitive";
-    descEl.textContent = "Extra patience, softer plans, zero pressure.";
-  }
+  document.getElementById("weatherTitle").textContent = phase.label;
+  document.getElementById("weatherDesc").textContent = phase.desc;
 
   document.getElementById("cycleStartInput").value = state.cycleStart || "";
   document.getElementById("nextMeetInput").value = state.nextMeet || "";
 
   const meetEl = document.getElementById("meetCountdown");
   if (state.nextMeet) {
-    const target = new Date(state.nextMeet + "T00:00:00");
-    const left = Math.ceil((target.getTime() - Date.now()) / 86400000);
-    meetEl.textContent = left > 0 ? `${left} days until we meet` : left === 0 ? "Today" : "Together recently";
+    const target = parseIsoDate(state.nextMeet);
+    if (target) {
+      const left = Math.ceil((target.getTime() - Date.now()) / 86400000);
+      meetEl.textContent = left > 0 ? `${left} days until we meet` : left === 0 ? "Today" : "Together recently";
+    }
   } else {
     meetEl.textContent = "Set your next date together";
   }
@@ -303,6 +452,55 @@ function renderNotes() {
   });
 }
 
+function renderCalendar() {
+  const modal = document.getElementById("calendarModal");
+  if (!modal || modal.classList.contains("hidden")) return;
+
+  const year = calViewDate.getFullYear();
+  const month = calViewDate.getMonth();
+  const firstDay = new Date(year, month, 1);
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const startWeekday = firstDay.getDay();
+
+  document.getElementById("calMonthTitle").textContent = firstDay.toLocaleDateString([], {
+    month: "long",
+    year: "numeric"
+  });
+
+  const loggedDates = new Set((state.cycleHistory || []).map((x) => x.date));
+  if (state.cycleStart) loggedDates.add(state.cycleStart);
+
+  const todayIso = formatIsoDate(new Date());
+  const quiet = Number(state.quietDays) || 6;
+  const grid = document.getElementById("calGrid");
+  grid.innerHTML = "";
+
+  for (let i = 0; i < startWeekday; i++) {
+    const empty = document.createElement("div");
+    empty.className = "cal-day empty";
+    grid.appendChild(empty);
+  }
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const dateObj = new Date(year, month, d);
+    const iso = formatIsoDate(dateObj);
+    const cycleDay = getCycleDayForDate(dateObj);
+    const phase = phaseMeta(cycleDay, quiet);
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `cal-day phase-${phase.key}${loggedDates.has(iso) ? " is-logged-start" : ""}${iso === todayIso ? " is-today" : ""}`;
+    btn.textContent = String(d);
+    btn.title = `${iso} · Day ${cycleDay} (${phase.label})`;
+    btn.addEventListener("click", () => {
+      document.getElementById("calSelectedInfo").textContent =
+        `${iso} → Day ${cycleDay} (${phase.label}). Tap "Log Day 1" on Shared or use the button below to mark it.`;
+      recordCycleStart(iso, `Set ${iso} as Day 1`);
+    });
+    grid.appendChild(btn);
+  }
+}
+
 function syncCornerButtons() {
   document.querySelectorAll("#profileSeg button").forEach((b) => {
     b.classList.toggle("active", b.dataset.who === currentCorner);
@@ -345,6 +543,7 @@ function enterApp(role) {
   document.getElementById("mainView").classList.remove("hidden");
   document.getElementById("bottomNav").classList.remove("hidden");
   document.getElementById("signOutBtn").classList.remove("hidden");
+  document.getElementById("openCalendarBtn").classList.remove("hidden");
 
   const label = role === "phool" ? "Phool" : "Bliss";
   document.getElementById("modeBadge").textContent = label;
@@ -352,10 +551,38 @@ function enterApp(role) {
   setAuthStatus("");
 
   renderOrbit();
+  renderCycleHistory();
   renderSignals();
   renderNotes();
   renderProfile();
 }
+
+document.getElementById("openCalendarBtn").addEventListener("click", () => {
+  calViewDate = new Date();
+  document.getElementById("calendarModal").classList.remove("hidden");
+  document.getElementById("calSelectedInfo").textContent = "";
+  renderCalendar();
+});
+
+document.getElementById("calCloseBtn").addEventListener("click", () => {
+  document.getElementById("calendarModal").classList.add("hidden");
+});
+
+document.getElementById("calendarModal").addEventListener("click", (e) => {
+  if (e.target.id === "calendarModal") {
+    document.getElementById("calendarModal").classList.add("hidden");
+  }
+});
+
+document.getElementById("calPrevBtn").addEventListener("click", () => {
+  calViewDate = new Date(calViewDate.getFullYear(), calViewDate.getMonth() - 1, 1);
+  renderCalendar();
+});
+
+document.getElementById("calNextBtn").addEventListener("click", () => {
+  calViewDate = new Date(calViewDate.getFullYear(), calViewDate.getMonth() + 1, 1);
+  renderCalendar();
+});
 
 document.querySelectorAll("#bottomNav button").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -387,11 +614,7 @@ document.getElementById("sendCustomSignalBtn").addEventListener("click", () => {
 
 document.getElementById("saveCycleBtn").addEventListener("click", () => {
   const val = document.getElementById("cycleStartInput").value;
-  if (val) {
-    state.cycleStart = val;
-    saveState("Day 1 updated");
-    renderOrbit();
-  }
+  if (val) recordCycleStart(val, "Day 1 logged");
 });
 
 document.getElementById("saveMeetBtn").addEventListener("click", () => {
@@ -445,9 +668,12 @@ document.getElementById("signOutBtn").addEventListener("click", async () => {
   document.getElementById("mainView").classList.add("hidden");
   document.getElementById("bottomNav").classList.add("hidden");
   document.getElementById("signOutBtn").classList.add("hidden");
+  document.getElementById("openCalendarBtn").classList.add("hidden");
+  document.getElementById("calendarModal").classList.add("hidden");
   document.getElementById("authView").classList.remove("hidden");
   document.getElementById("modeBadge").textContent = "Private";
   document.getElementById("roleSubtitle").textContent = "Bliss & Phool";
+  setSyncBanner("");
   setAuthStatus("");
   showToast("Signed out");
 });
@@ -505,11 +731,7 @@ async function initAuthAndSync() {
     activeEmailKey = email;
     const cached = readLocalCache(email);
     if (cached) {
-      state = {
-        ...state,
-        ...cached,
-        profiles: { ...state.profiles, ...(cached.profiles || {}) }
-      };
+      state = cached;
     }
 
     const role = email === PARTNER_EMAIL ? "phool" : "bliss";
@@ -520,24 +742,20 @@ async function initAuthAndSync() {
       dbRef,
       (snap) => {
         if (snap.exists()) {
-          const remote = snap.val() || {};
-          state = {
-            ...state,
-            ...remote,
-            profiles: {
-              ...state.profiles,
-              ...(remote.profiles || {})
-            }
-          };
+          state = normalizeState(snap.val());
+          setSyncBanner("");
           writeLocalCache();
           renderOrbit();
+          renderCycleHistory();
           renderSignals();
           renderNotes();
           renderProfile();
+          renderCalendar();
         }
       },
       (err) => {
-        document.getElementById("saveStatus").textContent = `Read error: ${err?.code || "permission-denied"}`;
+        const code = err?.code || "permission-denied";
+        setSyncBanner(`Firebase read blocked (${code}). Check Realtime Database Rules for /our_space.`);
       }
     );
 
