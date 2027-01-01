@@ -139,6 +139,11 @@ jobs:
           grep -nE "capacitor-cordova-android-plugins|google-services|firebase-auth|com\.google\.gms" android/app/build.gradle android/build.gradle || true
           cat android/app/src/main/assets/capacitor.plugins.json || true
 
+      - name: Check MainActivity & Firebase resources
+        run: |
+          cat android/app/src/main/java/com/naiem/corner286/MainActivity.java || true
+          grep -rn "default_web_client_id\|google_app_id" android/app/build/generated/res/ || true
+
       - name: Sync logo.png into Android launcher mipmaps
         run: |
           python3 -m pip install --quiet --upgrade pip
