@@ -50,10 +50,44 @@
             <line x1="3" y1="10" x2="21" y2="10"></line>
           </svg>
         </button>
-        <span id="modeBadge" class="pill">Private</span>
         <button id="signOutBtn" class="pill hidden" type="button">Sign out</button>
       </div>
     </header>
+
+    <!-- Presence Bar (Bliss & Phool live dots) -->
+    <div id="presenceBar" class="presence-bar hidden" aria-label="Online status">
+      <button id="presenceBlissBtn" class="presence-pill" type="button" data-target="bliss">
+        <span id="dotBliss" class="status-dot offline"></span>
+        <span>Bliss</span>
+      </button>
+      <button id="presencePhoolBtn" class="presence-pill" type="button" data-target="phool">
+        <span id="dotPhool" class="status-dot offline"></span>
+        <span>Phool</span>
+      </button>
+      <span id="presenceHint" class="small-muted">Both online to chat</span>
+    </div>
+
+    <!-- Collapsible Partner Chat Drawer (hidden unless opened while both are online) -->
+    <section id="chatDrawer" class="card chat-drawer hidden" aria-label="Quiet chat">
+      <div class="chat-head">
+        <div>
+          <div id="chatTitle" class="section-title">Quiet Chat</div>
+          <div id="chatSub" class="small-muted">Both of you are here</div>
+        </div>
+        <div class="chat-head-actions">
+          <button id="chatCollapseBtn" class="mini-btn" type="button">Hide</button>
+        </div>
+      </div>
+
+      <div id="chatMessages" class="chat-messages"></div>
+
+      <div id="keepsakeTray" class="keepsake-tray"></div>
+
+      <div class="row-form mt-8">
+        <input id="chatInput" type="text" maxlength="240" placeholder="Whisper something..." />
+        <button id="chatSendBtn" class="btn compact" type="button">Send</button>
+      </div>
+    </section>
 
     <!-- Google Sign-In Only -->
     <section id="authView" class="card auth-card">

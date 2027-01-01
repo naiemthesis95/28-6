@@ -27,21 +27,53 @@ const MILESTONES = [
   { label: "Phool's birthday", month: 4, day: 10 }
 ];
 
+const LOVE_KEEPSAKES = [
+  { id: "orbit", label: "Orbit", src: "./logo.png" },
+  { id: "rose", label: "Rose", src: makeKeepsakeDataUrl("#FFF1F6", "#FF7BAC", "♥") },
+  { id: "tea", label: "Warm Tea", src: makeKeepsakeDataUrl("#FBF5EE", "#C89D54", "☕") },
+  { id: "moon", label: "Quiet Moon", src: makeKeepsakeDataUrl("#EEF3FA", "#6FA8DC", "☾") }
+];
+
+function makeKeepsakeDataUrl(bg, accent, glyph) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
+    <rect width="160" height="160" rx="36" fill="${bg}"/>
+    <circle cx="80" cy="80" r="48" fill="none" stroke="${accent}" stroke-width="5" stroke-dasharray="14 8"/>
+    <text x="80" y="98" font-size="48" text-anchor="middle" fill="${accent}">${glyph}</text>
+  </svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 let currentUserRole = "bliss"; // "bliss" | "phool"
 let currentCorner = "bliss";   // "bliss" | "phool" | "shared"
 let activeEmailKey = "";
 let calViewDate = new Date();
+let chatOpen = false;
+
+let presence = {
+  bliss: { online: false, at: 0 },
+  phool: { online: false, at: 0 }
+};
+
+let dbInstance = null;
 let dbRef = null;
+let presenceRef = null;
+let myPresenceRef = null;
+let chatRef = null;
 let fbSet = null;
+let fbPush = null;
+let fbOnDisconnect = null;
 let authSignOut = null;
 let unsubscribeDb = null;
+let unsubscribePresence = null;
+let unsubscribeChat = null;
+let heartbeatTimer = null;
 let toastTimer = null;
 
 let state = {
   cycleStart: new Date().toISOString().slice(0, 10),
   cycleLength: 28,
   quietDays: 6,
-  cycleHistory: [], // array of { date: "YYYY-MM-DD", by: "Bliss" | "Phool" }
+  cycleHistory: [],
   nextMeet: "",
   lastSignal: null,
   notes: [
@@ -54,32 +86,13 @@ let state = {
   }
 };
 
+let chatMessages = [];
+
 document.querySelectorAll("img[data-logo]").forEach((img) => {
   img.addEventListener("error", () => {
     if (img.dataset.fallbackApplied) return;
     img.dataset.fallbackApplied = "1";
-    const c = document.createElement("canvas");
-    c.width = 240;
-    c.height = 240;
-    const ctx = c.getContext("2d");
-    if (!ctx) return;
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(0, 0, 240, 240);
-    ctx.strokeStyle = "#FF7BAC";
-    ctx.lineWidth = 14;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.arc(120, 120, 88, Math.PI * 0.78, Math.PI * 0.62, false);
-    ctx.stroke();
-    ctx.fillStyle = "#E60000";
-    ctx.beginPath();
-    ctx.arc(120, 120, 52, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = "#FF7BAC";
-    ctx.beginPath();
-    ctx.arc(186, 61, 16, 0, Math.PI * 2);
-    ctx.fill();
-    img.src = c.toDataURL("image/png");
+    img.src = makeKeepsakeDataUrl("#FFFFFF", "#FF7BAC", "28.6");
   });
 });
 
@@ -128,7 +141,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 2300);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2400);
 }
 
 function setAuthStatus(msg) {
@@ -181,8 +194,7 @@ function saveState(toastMsg = "Saved") {
   writeLocalCache();
 
   if (dbRef && fbSet) {
-    const payload = sanitizeForFirebase(state);
-    fbSet(dbRef, payload)
+    fbSet(dbRef, sanitizeForFirebase(state))
       .then(() => {
         setSyncBanner("");
         showToast(toastMsg);
@@ -190,7 +202,7 @@ function saveState(toastMsg = "Saved") {
       .catch((err) => {
         const code = err?.code || "permission-denied";
         setSyncBanner(
-          `Firebase sync blocked (${code}). Confirm Realtime Database Rules allow ${activeEmailKey || "your email"} on /our_space.`
+          `Sync error (${code}). Check Firebase Realtime Database Rules so ${activeEmailKey || "your email"} can read/write /our_space.`
         );
         const saveEl = document.getElementById("saveStatus");
         if (saveEl) saveEl.textContent = `Sync error: ${code}`;
@@ -198,6 +210,101 @@ function saveState(toastMsg = "Saved") {
       });
   } else {
     showToast(toastMsg);
+  }
+}
+
+function isOnlineFresh(entry) {
+  if (!entry || !entry.online) return false;
+  return Date.now() - Number(entry.at || 0) < 90000;
+}
+
+function bothOnline() {
+  return isOnlineFresh(presence.bliss) && isOnlineFresh(presence.phool);
+}
+
+function renderPresence() {
+  const blissOn = isOnlineFresh(presence.bliss);
+  const phoolOn = isOnlineFresh(presence.phool);
+  const both = blissOn && phoolOn;
+
+  const dotB = document.getElementById("dotBliss");
+  const dotP = document.getElementById("dotPhool");
+  const btnB = document.getElementById("presenceBlissBtn");
+  const btnP = document.getElementById("presencePhoolBtn");
+  const hint = document.getElementById("presenceHint");
+
+  dotB.className = `status-dot ${blissOn ? "online" : "offline"}`;
+  dotP.className = `status-dot ${phoolOn ? "online" : "offline"}`;
+
+  btnB.classList.toggle("can-chat", both && currentUserRole !== "bliss");
+  btnP.classList.toggle("can-chat", both && currentUserRole !== "phool");
+
+  if (!both) {
+    chatOpen = false;
+    document.getElementById("chatDrawer").classList.add("hidden");
+    hint.textContent = "Both online to chat";
+  } else {
+    const other = currentUserRole === "phool" ? "Bliss" : "Phool";
+    hint.textContent = chatOpen ? `Chatting with ${other}` : `Tap ${other} to chat`;
+  }
+}
+
+function renderKeepsakeTray() {
+  const tray = document.getElementById("keepsakeTray");
+  tray.innerHTML = "";
+  LOVE_KEEPSAKES.forEach((k) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "keepsake-btn";
+    btn.innerHTML = `<img src="${k.src}" alt="${escapeHtml(k.label)}" /><span>${escapeHtml(k.label)}</span>`;
+    btn.addEventListener("click", () => sendChatMessage("", k));
+    tray.appendChild(btn);
+  });
+}
+
+function renderChatMessages() {
+  const box = document.getElementById("chatMessages");
+  box.innerHTML = "";
+  if (!chatMessages.length) {
+    box.innerHTML = `<div class="empty-state">Both online—send a quiet word or a keepsake image.</div>`;
+    return;
+  }
+  chatMessages.slice(-40).forEach((m) => {
+    const mine = m.byRole === currentUserRole;
+    const div = document.createElement("div");
+    div.className = `chat-bubble ${mine ? "mine" : ""}`;
+    const imgHtml = m.imageSrc
+      ? `<img class="chat-img" src="${escapeHtml(m.imageSrc)}" alt="${escapeHtml(m.imageLabel || "Keepsake")}" />`
+      : "";
+    const textHtml = m.text ? `<div>${escapeHtml(m.text)}</div>` : "";
+    div.innerHTML = `${imgHtml}${textHtml}<div class="chat-meta">${escapeHtml(m.by || "")} · ${escapeHtml(m.time || "")}</div>`;
+    box.appendChild(div);
+  });
+  box.scrollTop = box.scrollHeight;
+}
+
+function sendChatMessage(text, keepsake = null) {
+  if (!bothOnline()) {
+    showToast("Both must be online to chat");
+    return;
+  }
+  const clean = String(text || "").trim();
+  if (!clean && !keepsake) return;
+
+  const msg = {
+    byRole: currentUserRole,
+    by: currentUserRole === "phool" ? "Phool" : "Bliss",
+    text: clean,
+    imageSrc: keepsake ? keepsake.src : "",
+    imageLabel: keepsake ? keepsake.label : "",
+    time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    ts: Date.now()
+  };
+
+  if (chatRef && fbPush) {
+    fbPush(chatRef, sanitizeForFirebase(msg)).catch((err) => {
+      showToast(`Chat error: ${err?.code || "permission-denied"}`);
+    });
   }
 }
 
@@ -239,15 +346,9 @@ function getCycleDayForDate(targetDate) {
 }
 
 function phaseMeta(day, quietDays) {
-  if (day <= quietDays) {
-    return { key: "rest", label: "Quiet / Rest Mode", desc: "Slow down, keep it warm and easy." };
-  }
-  if (day <= 12) {
-    return { key: "light", label: "Light / Clear", desc: "Energy is gradually returning." };
-  }
-  if (day <= 17) {
-    return { key: "warm", label: "Ovulation / Warm", desc: "Mid-rhythm window—warm and open." };
-  }
+  if (day <= quietDays) return { key: "rest", label: "Quiet / Rest Mode", desc: "Slow down, keep it warm and easy." };
+  if (day <= 12) return { key: "light", label: "Light / Clear", desc: "Energy is gradually returning." };
+  if (day <= 17) return { key: "warm", label: "Ovulation / Warm", desc: "Mid-rhythm window—warm and open." };
   return { key: "cloudy", label: "Cloudy / Sensitive", desc: "Extra patience, softer plans, zero pressure." };
 }
 
@@ -307,10 +408,7 @@ function renderCycleHistory() {
     const row = document.createElement("div");
     row.className = "history-row";
     row.innerHTML = `
-      <div>
-        <strong>${escapeHtml(entry.date)}</strong>
-        <span class="small-muted"> · ${escapeHtml(entry.by || "Shared")}</span>
-      </div>
+      <div><strong>${escapeHtml(entry.date)}</strong><span class="small-muted"> · ${escapeHtml(entry.by || "Shared")}</span></div>
       <button type="button" class="mini-btn" data-remove="${escapeHtml(entry.date)}">Remove</button>
     `;
     row.querySelector("[data-remove]")?.addEventListener("click", () => {
@@ -335,7 +433,6 @@ function renderOrbit() {
   const phase = phaseMeta(day, quiet);
 
   document.getElementById("cycleDayVal").textContent = `Day ${day} of ${len}`;
-
   const daysTogether = Math.max(0, Math.floor((Date.now() - MET_DATE.getTime()) / 86400000));
   document.getElementById("togetherVal").textContent = `${daysTogether} days`;
   document.getElementById("milestoneBanner").textContent = getNextMilestoneText();
@@ -345,7 +442,6 @@ function renderOrbit() {
 
   document.getElementById("weatherTitle").textContent = phase.label;
   document.getElementById("weatherDesc").textContent = phase.desc;
-
   document.getElementById("cycleStartInput").value = state.cycleStart || "";
   document.getElementById("nextMeetInput").value = state.nextMeet || "";
 
@@ -424,7 +520,6 @@ function renderNotes() {
     item.className = "note-item" + (n.pinned ? " pinned" : "");
     const who = n.by ? `${n.by} · ` : "";
     const pinPrefix = n.pinned ? "Pinned · " : "";
-
     item.innerHTML = `
       <div>${escapeHtml(n.text)}</div>
       <div class="note-footer">
@@ -435,19 +530,16 @@ function renderNotes() {
         </div>
       </div>
     `;
-
     item.querySelector("[data-pin]")?.addEventListener("click", () => {
       state.notes = (state.notes || []).map((x) => (x.id === n.id ? { ...x, pinned: !x.pinned } : x));
       saveState(n.pinned ? "Unpinned" : "Pinned");
       renderNotes();
     });
-
     item.querySelector("[data-del]")?.addEventListener("click", () => {
       state.notes = (state.notes || []).filter((x) => x.id !== n.id);
       saveState("Note deleted");
       renderNotes();
     });
-
     list.appendChild(item);
   });
 }
@@ -462,14 +554,10 @@ function renderCalendar() {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const startWeekday = firstDay.getDay();
 
-  document.getElementById("calMonthTitle").textContent = firstDay.toLocaleDateString([], {
-    month: "long",
-    year: "numeric"
-  });
+  document.getElementById("calMonthTitle").textContent = firstDay.toLocaleDateString([], { month: "long", year: "numeric" });
 
   const loggedDates = new Set((state.cycleHistory || []).map((x) => x.date));
   if (state.cycleStart) loggedDates.add(state.cycleStart);
-
   const todayIso = formatIsoDate(new Date());
   const quiet = Number(state.quietDays) || 6;
   const grid = document.getElementById("calGrid");
@@ -491,10 +579,8 @@ function renderCalendar() {
     btn.type = "button";
     btn.className = `cal-day phase-${phase.key}${loggedDates.has(iso) ? " is-logged-start" : ""}${iso === todayIso ? " is-today" : ""}`;
     btn.textContent = String(d);
-    btn.title = `${iso} · Day ${cycleDay} (${phase.label})`;
     btn.addEventListener("click", () => {
-      document.getElementById("calSelectedInfo").textContent =
-        `${iso} → Day ${cycleDay} (${phase.label}). Tap "Log Day 1" on Shared or use the button below to mark it.`;
+      document.getElementById("calSelectedInfo").textContent = `${iso} → Day ${cycleDay} (${phase.label})`;
       recordCycleStart(iso, `Set ${iso} as Day 1`);
     });
     grid.appendChild(btn);
@@ -527,35 +613,64 @@ function renderProfile() {
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, (m) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   }[m]));
+}
+
+function openChatWithPartner(targetRole) {
+  if (targetRole === currentUserRole) return;
+  if (!bothOnline()) {
+    showToast("Both Bliss and Phool must be green/online to chat");
+    return;
+  }
+  chatOpen = !chatOpen;
+  document.getElementById("chatDrawer").classList.toggle("hidden", !chatOpen);
+  document.getElementById("chatTitle").textContent = `Chat with ${targetRole === "phool" ? "Phool" : "Bliss"}`;
+  renderKeepsakeTray();
+  renderChatMessages();
+  renderPresence();
 }
 
 function enterApp(role) {
   currentUserRole = role;
   currentCorner = role;
+  chatOpen = false;
 
   document.getElementById("authView").classList.add("hidden");
   document.getElementById("mainView").classList.remove("hidden");
   document.getElementById("bottomNav").classList.remove("hidden");
   document.getElementById("signOutBtn").classList.remove("hidden");
   document.getElementById("openCalendarBtn").classList.remove("hidden");
+  document.getElementById("presenceBar").classList.remove("hidden");
+  document.getElementById("chatDrawer").classList.add("hidden");
 
   const label = role === "phool" ? "Phool" : "Bliss";
-  document.getElementById("modeBadge").textContent = label;
   document.getElementById("roleSubtitle").textContent = `Signed in as ${label}`;
   setAuthStatus("");
 
+  renderPresence();
   renderOrbit();
   renderCycleHistory();
   renderSignals();
   renderNotes();
   renderProfile();
 }
+
+document.getElementById("presenceBlissBtn").addEventListener("click", () => openChatWithPartner("bliss"));
+document.getElementById("presencePhoolBtn").addEventListener("click", () => openChatWithPartner("phool"));
+document.getElementById("chatCollapseBtn").addEventListener("click", () => {
+  chatOpen = false;
+  document.getElementById("chatDrawer").classList.add("hidden");
+  renderPresence();
+});
+
+document.getElementById("chatSendBtn").addEventListener("click", () => {
+  const input = document.getElementById("chatInput");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  sendChatMessage(text, null);
+});
 
 document.getElementById("openCalendarBtn").addEventListener("click", () => {
   calViewDate = new Date();
@@ -564,21 +679,14 @@ document.getElementById("openCalendarBtn").addEventListener("click", () => {
   renderCalendar();
 });
 
-document.getElementById("calCloseBtn").addEventListener("click", () => {
-  document.getElementById("calendarModal").classList.add("hidden");
-});
-
+document.getElementById("calCloseBtn").addEventListener("click", () => document.getElementById("calendarModal").classList.add("hidden"));
 document.getElementById("calendarModal").addEventListener("click", (e) => {
-  if (e.target.id === "calendarModal") {
-    document.getElementById("calendarModal").classList.add("hidden");
-  }
+  if (e.target.id === "calendarModal") document.getElementById("calendarModal").classList.add("hidden");
 });
-
 document.getElementById("calPrevBtn").addEventListener("click", () => {
   calViewDate = new Date(calViewDate.getFullYear(), calViewDate.getMonth() - 1, 1);
   renderCalendar();
 });
-
 document.getElementById("calNextBtn").addEventListener("click", () => {
   calViewDate = new Date(calViewDate.getFullYear(), calViewDate.getMonth() + 1, 1);
   renderCalendar();
@@ -654,24 +762,37 @@ document.getElementById("saveProfileBtn").addEventListener("click", () => {
   document.getElementById("saveStatus").textContent = "Saved to Realtime Database.";
 });
 
-document.getElementById("signOutBtn").addEventListener("click", async () => {
-  if (typeof unsubscribeDb === "function") {
-    unsubscribeDb();
-    unsubscribeDb = null;
+async function cleanupListeners() {
+  clearInterval(heartbeatTimer);
+  heartbeatTimer = null;
+  if (typeof unsubscribeDb === "function") { unsubscribeDb(); unsubscribeDb = null; }
+  if (typeof unsubscribePresence === "function") { unsubscribePresence(); unsubscribePresence = null; }
+  if (typeof unsubscribeChat === "function") { unsubscribeChat(); unsubscribeChat = null; }
+  if (myPresenceRef && fbSet) {
+    await fbSet(myPresenceRef, { online: false, at: Date.now() }).catch(() => {});
   }
   dbRef = null;
+  presenceRef = null;
+  myPresenceRef = null;
+  chatRef = null;
+}
+
+document.getElementById("signOutBtn").addEventListener("click", async () => {
+  await cleanupListeners();
   activeEmailKey = "";
   clearLocalCaches();
-  if (authSignOut) {
-    await authSignOut().catch(() => {});
-  }
+  if (authSignOut) await authSignOut().catch(() => {});
+
+  presence = { bliss: { online: false, at: 0 }, phool: { online: false, at: 0 } };
+  chatOpen = false;
   document.getElementById("mainView").classList.add("hidden");
   document.getElementById("bottomNav").classList.add("hidden");
   document.getElementById("signOutBtn").classList.add("hidden");
   document.getElementById("openCalendarBtn").classList.add("hidden");
+  document.getElementById("presenceBar").classList.add("hidden");
+  document.getElementById("chatDrawer").classList.add("hidden");
   document.getElementById("calendarModal").classList.add("hidden");
   document.getElementById("authView").classList.remove("hidden");
-  document.getElementById("modeBadge").textContent = "Private";
   document.getElementById("roleSubtitle").textContent = "Bliss & Phool";
   setSyncBanner("");
   setAuthStatus("");
@@ -681,22 +802,20 @@ document.getElementById("signOutBtn").addEventListener("click", async () => {
 async function initAuthAndSync() {
   const { initializeApp } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js");
   const {
-    getAuth,
-    GoogleAuthProvider,
-    signInWithPopup,
-    signInWithRedirect,
-    getRedirectResult,
-    signOut,
-    onAuthStateChanged
+    getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged
   } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
-  const { getDatabase, ref, set, onValue } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
+  const { getDatabase, ref, set, push, onValue, onDisconnect } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
 
   const app = initializeApp(FIREBASE_CONFIG);
   const auth = getAuth(app);
   const db = getDatabase(app);
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
+
+  dbInstance = db;
   fbSet = set;
+  fbPush = push;
+  fbOnDisconnect = onDisconnect;
   authSignOut = () => signOut(auth);
 
   getRedirectResult(auth).catch((err) => {
@@ -720,7 +839,7 @@ async function initAuthAndSync() {
     if (!user) return;
     const email = (user.email || "").trim().toLowerCase();
     if (!user.emailVerified || !ALLOWED_EMAILS.includes(email)) {
-      dbRef = null;
+      await cleanupListeners();
       activeEmailKey = "";
       clearLocalCaches();
       await signOut(auth).catch(() => {});
@@ -730,13 +849,23 @@ async function initAuthAndSync() {
 
     activeEmailKey = email;
     const cached = readLocalCache(email);
-    if (cached) {
-      state = cached;
-    }
+    if (cached) state = cached;
 
     const role = email === PARTNER_EMAIL ? "phool" : "bliss";
-    dbRef = ref(db, "our_space");
-    if (typeof unsubscribeDb === "function") unsubscribeDb();
+    await cleanupListeners();
+
+    dbRef = ref(dbInstance, "our_space/state");
+    presenceRef = ref(dbInstance, "our_space/presence");
+    myPresenceRef = ref(dbInstance, `our_space/presence/${role}`);
+    chatRef = ref(dbInstance, "our_space/chat");
+
+    const markOnline = () => {
+      if (!myPresenceRef) return;
+      fbSet(myPresenceRef, { online: true, at: Date.now() }).catch(() => {});
+    };
+    markOnline();
+    fbOnDisconnect(myPresenceRef).set({ online: false, at: Date.now() }).catch(() => {});
+    heartbeatTimer = setInterval(markOnline, 30000);
 
     unsubscribeDb = onValue(
       dbRef,
@@ -755,9 +884,24 @@ async function initAuthAndSync() {
       },
       (err) => {
         const code = err?.code || "permission-denied";
-        setSyncBanner(`Firebase read blocked (${code}). Check Realtime Database Rules for /our_space.`);
+        setSyncBanner(`Sync error (${code}). Verify Realtime Database rules allow ${email} on /our_space.`);
       }
     );
+
+    unsubscribePresence = onValue(presenceRef, (snap) => {
+      const val = snap.val() || {};
+      presence = {
+        bliss: val.bliss || { online: false, at: 0 },
+        phool: val.phool || { online: false, at: 0 }
+      };
+      renderPresence();
+    });
+
+    unsubscribeChat = onValue(chatRef, (snap) => {
+      const raw = snap.val() || {};
+      chatMessages = Object.values(raw).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      if (chatOpen) renderChatMessages();
+    });
 
     enterApp(role);
   });
