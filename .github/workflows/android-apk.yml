@@ -49,18 +49,47 @@ jobs:
           cp "$LOGO_SRC" www/logo.png
           ls -la www
 
-      - name: Install Capacitor & sync Android project
+      - name: Install Capacitor & native auth plugin
         run: |
           if [ ! -f package.json ]; then
             npm init -y >/dev/null 2>&1
           fi
-          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/browser@6 @capacitor/app@6
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/browser@6 @capacitor/app@6 @capacitor-firebase/authentication@6
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
             npx cap init "28.6" "com.naiem.corner286" --web-dir www
           fi
           if [ ! -d android ]; then
             npx cap add android
           fi
+
+      - name: Write google-services.json from secret
+        if: env.GOOGLE_SERVICES_JSON_B64 != ''
+        env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          mkdir -p android/app
+          python3 - <<'PY'
+          import base64, json, os, re
+          raw = os.environ.get("GOOGLE_SERVICES_JSON_B64", "").strip()
+          if not raw:
+              raise SystemExit(0)
+          if raw.lstrip().startswith("{"):
+              data = json.loads(raw)
+              with open("android/app/google-services.json", "w", encoding="utf-8") as f:
+                  json.dump(data, f, indent=2)
+              print("Wrote google-services.json from raw JSON secret")
+          else:
+              cleaned = re.sub(r"\s+", "", raw)
+              decoded = base64.b64decode(cleaned, validate=True).decode("utf-8")
+              data = json.loads(decoded)
+              with open("android/app/google-services.json", "w", encoding="utf-8") as f:
+                  json.dump(data, f, indent=2)
+              print("Wrote google-services.json from base64 secret")
+          PY
+          ls -la android/app/google-services.json
+
+      - name: Patch AndroidManifest & sync Capacitor project
+        run: |
           python3 - <<'PY'
           from pathlib import Path
           manifest = Path("android/app/src/main/AndroidManifest.xml")
