@@ -9,6 +9,7 @@ const FIREBASE_CONFIG = {
   appId: "1:43930809428:web:03b1791a3a9b90c02de9c1"
 };
 
+const GITHUB_PAGES_URL = "https://naiemthesis95.github.io/28-6/";
 const OWNER_EMAIL = "naiem.thesis@gmail.com";
 const PARTNER_EMAIL = "bazilajawaid40@gmail.com";
 const ALLOWED_EMAILS = [OWNER_EMAIL, PARTNER_EMAIL];
@@ -1229,6 +1230,15 @@ function getCapacitorPlugins() {
   };
 }
 
+function getPagesAuthUrl() {
+  const isLocalOrigin = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(window.location.origin);
+  const base = isLocalOrigin
+    ? GITHUB_PAGES_URL
+    : `${window.location.origin}${window.location.pathname}`;
+  const normalized = base.endsWith("/") ? base : `${base}/`;
+  return `${normalized}?apk_auth=1`;
+}
+
 const fallbackSignInBtn = document.getElementById("googleSignInBtn");
 if (fallbackSignInBtn) {
   fallbackSignInBtn.disabled = false;
@@ -1294,7 +1304,7 @@ async function initAuthAndSync() {
 
       if (isNativeCapacitor()) {
         const { Browser } = getCapacitorPlugins();
-        const githubAuthUrl = `${window.location.origin}${window.location.pathname}?apk_auth=1`;
+        const githubAuthUrl = getPagesAuthUrl();
         setAuthStatus("Opening browser for Google Sign-In...");
         try {
           if (Browser?.open) {
