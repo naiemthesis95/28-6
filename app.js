@@ -48,6 +48,7 @@ let currentCorner = "bliss";   // "bliss" | "phool" | "shared"
 let activeEmailKey = "";
 let calViewDate = new Date();
 let chatOpen = false;
+let lastDbErrorCode = "";
 
 let presence = {
   bliss: { online: false, at: 0 },
@@ -88,11 +89,33 @@ let state = {
 
 let chatMessages = [];
 
+// Original canvas 28.6 emblem fallback (never swaps to text SVG)
 document.querySelectorAll("img[data-logo]").forEach((img) => {
   img.addEventListener("error", () => {
     if (img.dataset.fallbackApplied) return;
     img.dataset.fallbackApplied = "1";
-    img.src = makeKeepsakeDataUrl("#FFFFFF", "#FF7BAC", "28.6");
+    const c = document.createElement("canvas");
+    c.width = 240;
+    c.height = 240;
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, 240, 240);
+    ctx.strokeStyle = "#FF7BAC";
+    ctx.lineWidth = 14;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(120, 120, 88, Math.PI * 0.78, Math.PI * 0.62, false);
+    ctx.stroke();
+    ctx.fillStyle = "#E60000";
+    ctx.beginPath();
+    ctx.arc(120, 120, 52, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#FF7BAC";
+    ctx.beginPath();
+    ctx.arc(186, 61, 16, 0, Math.PI * 2);
+    ctx.fill();
+    img.src = c.toDataURL("image/png");
   });
 });
 
@@ -196,13 +219,15 @@ function saveState(toastMsg = "Saved") {
   if (dbRef && fbSet) {
     fbSet(dbRef, sanitizeForFirebase(state))
       .then(() => {
+        lastDbErrorCode = "";
         setSyncBanner("");
         showToast(toastMsg);
       })
       .catch((err) => {
         const code = err?.code || "permission-denied";
+        lastDbErrorCode = code;
         setSyncBanner(
-          `Sync error (${code}). Check Firebase Realtime Database Rules so ${activeEmailKey || "your email"} can read/write /our_space.`
+          `Sync error (${code}). Firebase Realtime Database Rules are rejecting writes to /our_space/state for ${activeEmailKey || "your account"}.`
         );
         const saveEl = document.getElementById("saveStatus");
         if (saveEl) saveEl.textContent = `Sync error: ${code}`;
@@ -239,7 +264,9 @@ function renderPresence() {
   btnB.classList.toggle("can-chat", both && currentUserRole !== "bliss");
   btnP.classList.toggle("can-chat", both && currentUserRole !== "phool");
 
-  if (!both) {
+  if (lastDbErrorCode === "permission-denied") {
+    hint.textContent = "Rules blocked presence write";
+  } else if (!both) {
     chatOpen = false;
     document.getElementById("chatDrawer").classList.add("hidden");
     hint.textContent = "Both online to chat";
@@ -636,6 +663,9 @@ function enterApp(role) {
   currentCorner = role;
   chatOpen = false;
 
+  // Optimistic local dot so your own pill shows green immediately while RTDB confirms
+  presence[role] = { online: true, at: Date.now() };
+
   document.getElementById("authView").classList.add("hidden");
   document.getElementById("mainView").classList.remove("hidden");
   document.getElementById("bottomNav").classList.remove("hidden");
@@ -780,6 +810,7 @@ async function cleanupListeners() {
 document.getElementById("signOutBtn").addEventListener("click", async () => {
   await cleanupListeners();
   activeEmailKey = "";
+  lastDbErrorCode = "";
   clearLocalCaches();
   if (authSignOut) await authSignOut().catch(() => {});
 
@@ -847,6 +878,9 @@ async function initAuthAndSync() {
       return;
     }
 
+    // Force fresh ID token so RTDB rules immediately see email_verified + email
+    await user.getIdToken(true).catch(() => {});
+
     activeEmailKey = email;
     const cached = readLocalCache(email);
     if (cached) state = cached;
@@ -861,7 +895,12 @@ async function initAuthAndSync() {
 
     const markOnline = () => {
       if (!myPresenceRef) return;
-      fbSet(myPresenceRef, { online: true, at: Date.now() }).catch(() => {});
+      fbSet(myPresenceRef, { online: true, at: Date.now() }).catch((err) => {
+        const code = err?.code || "permission-denied";
+        lastDbErrorCode = code;
+        setSyncBanner(`Presence sync error (${code}) for ${email}.`);
+        renderPresence();
+      });
     };
     markOnline();
     fbOnDisconnect(myPresenceRef).set({ online: false, at: Date.now() }).catch(() => {});
@@ -872,6 +911,7 @@ async function initAuthAndSync() {
       (snap) => {
         if (snap.exists()) {
           state = normalizeState(snap.val());
+          lastDbErrorCode = "";
           setSyncBanner("");
           writeLocalCache();
           renderOrbit();
@@ -884,18 +924,30 @@ async function initAuthAndSync() {
       },
       (err) => {
         const code = err?.code || "permission-denied";
-        setSyncBanner(`Sync error (${code}). Verify Realtime Database rules allow ${email} on /our_space.`);
+        lastDbErrorCode = code;
+        setSyncBanner(`Read error (${code}). Verify Realtime Database Rules allow ${email} on /our_space.`);
+        renderPresence();
       }
     );
 
-    unsubscribePresence = onValue(presenceRef, (snap) => {
-      const val = snap.val() || {};
-      presence = {
-        bliss: val.bliss || { online: false, at: 0 },
-        phool: val.phool || { online: false, at: 0 }
-      };
-      renderPresence();
-    });
+    unsubscribePresence = onValue(
+      presenceRef,
+      (snap) => {
+        const val = snap.val() || {};
+        presence = {
+          bliss: val.bliss || presence.bliss || { online: false, at: 0 },
+          phool: val.phool || presence.phool || { online: false, at: 0 }
+        };
+        // Keep your own dot green while signed in even if RTDB write is blocked
+        presence[role] = { online: true, at: Date.now() };
+        renderPresence();
+      },
+      (err) => {
+        lastDbErrorCode = err?.code || "permission-denied";
+        presence[role] = { online: true, at: Date.now() };
+        renderPresence();
+      }
+    );
 
     unsubscribeChat = onValue(chatRef, (snap) => {
       const raw = snap.val() || {};
