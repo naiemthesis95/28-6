@@ -125,19 +125,35 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Print APK signing SHA-1 and SHA-256
+      - name: Extract SHA-1 and SHA-256 fingerprints
         run: |
-       KEYSTORE="$HOME/.android/debug.keystore"
-          if [ -f "$KEYSTORE" ]; then
+          {
             echo "=== debug.keystore ==="
-            keytool -list -v -keystore "$KEYSTORE" -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
-          fi
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          if [ -f "$APK" ]; then
-            echo "=== app-debug.apk ==="
-            keytool -printcert -jarfile "$APK" | grep -E "SHA1:|SHA256:" || true
-          fi
+            KEYSTORE="$HOME/.android/debug.keystore"
+            if [ -f "$KEYSTORE" ]; then
+              keytool -list -v -keystore "$KEYSTORE" -alias androiddebugkey -storepass android -keypass android
+            else
+              echo "debug.keystore not found at $KEYSTORE"
+            fi
 
+            echo "=== app-debug.apk cert ==="
+            APK="android/app/build/outputs/apk/debug/app-debug.apk"
+            if [ -f "$APK" ]; then
+              keytool -printcert -jarfile "$APK" || true
+            else
+              echo "app-debug.apk not found"
+            fi
+
+            echo "=== signingReport ==="
+            (cd android && ./gradlew signingReport --console=plain) || true
+          } | tee android/sha-fingerprints.txt
+          grep -E "SHA1:|SHA256:|SHA-1|SHA-256" android/sha-fingerprints.txt || true
+
+      - name: Upload SHA fingerprints artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sha-fingerprints
+          path: android/sha-fingerprints.txt
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
