@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -49,7 +49,7 @@ jobs:
           cp "$LOGO_SRC" www/logo.png
           ls -la www
 
-     - name: Install Capacitor & native auth plugin
+      - name: Install Capacitor & native auth plugin
         run: |
           if [ ! -f package.json ]; then
             npm init -y >/dev/null 2>&1
@@ -63,7 +63,6 @@ jobs:
           if [ ! -d android ]; then
             npx cap add android
           fi
-
 
       - name: Configure Capacitor native auth
         run: |
