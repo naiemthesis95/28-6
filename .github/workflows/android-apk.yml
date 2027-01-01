@@ -36,12 +36,55 @@ jobs:
           cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.naiem.corner286",
-            "appName": "Corner 286",
+            "appName": "28.6",
             "webDir": "www"
           }
           EOF
           npx cap add android
           npx cap copy android
+
+      - name: Sync custom app icon & name
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+
+          res_root = Path("android/app/src/main/res")
+          strings_xml = res_root / "values/strings.xml"
+          if strings_xml.exists():
+              xml = strings_xml.read_text(encoding="utf-8")
+              xml = xml.replace(">Corner 286<", ">28.6<")
+              strings_xml.write_text(xml, encoding="utf-8")
+
+          # Copy existing mipmap folders if present in repo
+          for candidate_dir in (Path("res"), Path("assets/icons"), Path("icons")):
+              if (candidate_dir / "mipmap-mdpi").exists():
+                  for mipmap in res_root.glob("mipmap-*"):
+                      src_dir = candidate_dir / mipmap.name
+                      if src_dir.exists():
+                          for f in src_dir.iterdir():
+                              if f.is_file():
+                                  shutil.copy2(f, mipmap / f.name)
+                  print(f"Copied mipmap resources from {candidate_dir}")
+                  break
+          else:
+              # Fallback: look for a single icon/logo image file and copy into ic_launcher* slots
+              candidates = [
+                  "icon.png", "logo.png", "favicon.png", "apple-touch-icon.png",
+                  "www/icon.png", "www/logo.png", "www/favicon.png", "www/apple-touch-icon.png",
+                  "assets/icon.png", "assets/logo.png"
+              ]
+              src_img = next((Path(p) for p in candidates if Path(p).is_file()), None)
+              if src_img:
+                  for mipmap in res_root.glob("mipmap-*"):
+                      for target_name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                          target = mipmap / target_name
+                          if target.exists():
+                              shutil.copy2(src_img, target)
+                  print(f"Copied {src_img} into mipmap launcher icons")
+              else:
+                  print("No custom icon file found in repo; keeping Capacitor default icon.")
+          PY
 
       - name: Inject google-services.json & keystore
         env:
