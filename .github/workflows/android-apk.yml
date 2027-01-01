@@ -65,6 +65,8 @@ jobs:
 
       - name: Sync logo.png into Android launcher mipmaps
         run: |
+          python3 -m pip install --quiet --upgrade pip
+          python3 -m pip install --quiet pillow
           python3 - <<'PY'
           from pathlib import Path
           from PIL import Image, ImageOps
