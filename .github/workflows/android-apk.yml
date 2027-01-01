@@ -50,34 +50,17 @@ jobs:
           from pathlib import Path
           import os, re
 
-          gradle = Path("android/app/build.gradle")
-          text = gradle.read_text(encoding="utf-8")
-          run_num = os.environ["RUN_NUM"]
-
-          text = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", text, count=1)
-
-          signing_block = """
-              signingConfigs {
-                  custom {
-                      storeFile file('corner286.jks')
-                      storePassword System.getenv('STORE_PASS') ?: ''
-                      keyAlias System.getenv('KEY_ALIAS') ?: ''
-                      keyPassword System.getenv('KEY_PASS') ?: ''
-                  }
-              }
-          """
-          if "signingConfigs {" not in text and "buildTypes {" in text:
-              text = text.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
-
-          if "signingConfig signingConfigs.custom" not in text:
-              text = re.sub(
-                  r"(buildTypes\s*\{[\s\S]*?debug\s*\{)",
-                  r"\1\n            signingConfig signingConfigs.custom",
-                  text,
-                  count=1,
-              )
-
-          gradle.write_text(text, encoding="utf-8")
+          for candidate in ("android/app/build.gradle", "android/app/build.gradle.kts", "app/build.gradle", "app/build.gradle.kts"):
+              gradle = Path(candidate)
+              if gradle.exists():
+                  text = gradle.read_text(encoding="utf-8")
+                  run_num = os.environ["RUN_NUM"]
+                  text = re.sub(r"versionCode\s*=?\s*\d+", f"versionCode {run_num}", text, count=1)
+                  gradle.write_text(text, encoding="utf-8")
+                  print(f"Updated {candidate}")
+                  break
+          else:
+              print("No build.gradle found; skipped Gradle patch.")
           PY
 
       - name: Build Debug APK
