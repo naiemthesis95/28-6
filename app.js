@@ -171,10 +171,10 @@ document.querySelectorAll("img[data-logo]").forEach((img) => {
     const ctx = c.getContext("2d");
     if (!ctx) return;
     ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0, 0, 240, 240);
-    ctx.strokeStyle = "#FF7BAC"; ctx.lineWidth = 14; ctx.lineCap = "round";
-    ctx.beginPath(); ctx.arc(120, 120, 88, Math.PI * 0.78, Math.PI * 0.62, false); ctx.stroke();
-    ctx.fillStyle = "#E60000"; ctx.beginPath(); ctx.arc(120, 120, 52, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#FF7BAC"; ctx.beginPath(); ctx.arc(186, 61, 16, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#FF7BAC"; ctx.lineWidth = 11; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.arc(120, 120, 74, Math.PI * 0.78, Math.PI * 0.62, false); ctx.stroke();
+    ctx.fillStyle = "#E60000"; ctx.beginPath(); ctx.arc(120, 120, 40, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#FF7BAC"; ctx.beginPath(); ctx.arc(174, 72, 13, 0, Math.PI * 2); ctx.fill();
     img.src = c.toDataURL("image/png");
   });
 });

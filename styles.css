@@ -304,7 +304,9 @@ body {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  object-fit: cover;
+  object-fit: scale-down;
+  padding: 2px;
+  background: #FFFFFF;
 }
 
 .emoji-btn {
@@ -343,7 +345,7 @@ body {
   display: block;
   aspect-ratio: 1 / 1;
   flex-shrink: 0;
-  object-fit: contain;
+  object-fit: scale-down;
   user-select: none;
   -webkit-user-drag: none;
   background: #FFFFFF;
@@ -354,6 +356,7 @@ body {
   height: 34px;
   border-radius: 50%;
   border: 1px solid var(--line);
+  padding: 3px;
 }
 
 .auth-halo {
@@ -371,6 +374,7 @@ body {
   width: 108px;
   height: 108px;
   border-radius: 50%;
+  padding: 8px;
 }
 
 .orbit-ring-wrap {
@@ -388,9 +392,10 @@ body {
 }
 
 .logo-orbit {
-  width: 160px;
-  height: 160px;
+  width: 152px;
+  height: 152px;
   border-radius: 50%;
+  padding: 10px;
   transform-origin: center center;
   transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
