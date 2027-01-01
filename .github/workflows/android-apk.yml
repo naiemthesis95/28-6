@@ -63,28 +63,37 @@ jobs:
           fi
 
       - name: Write google-services.json from secret
-        if: env.GOOGLE_SERVICES_JSON_B64 != ''
         env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
           mkdir -p android/app
           python3 - <<'PY'
           import base64, json, os, re
-          raw = os.environ.get("GOOGLE_SERVICES_JSON_B64", "").strip()
-          if not raw:
-              raise SystemExit(0)
-          if raw.lstrip().startswith("{"):
-              data = json.loads(raw)
-              with open("android/app/google-services.json", "w", encoding="utf-8") as f:
-                  json.dump(data, f, indent=2)
-              print("Wrote google-services.json from raw JSON secret")
+
+          raw_json = (os.environ.get("GOOGLE_SERVICES_JSON") or "").strip()
+          raw_b64 = (os.environ.get("GOOGLE_SERVICES_JSON_B64") or "").strip()
+
+          if raw_json:
+              decoder = json.JSONDecoder()
+              data, end_idx = decoder.raw_decode(raw_json)
+              if raw_json[end_idx:].strip():
+                  raise ValueError("Unexpected trailing characters in GOOGLE_SERVICES_JSON")
+              source = "GOOGLE_SERVICES_JSON"
+          elif raw_b64:
+              cleaned = re.sub(r"\s+", "", raw_b64)
+              decoded = base64.b64decode(cleaned, validate=True).decode("utf-8").strip()
+              decoder = json.JSONDecoder()
+              data, end_idx = decoder.raw_decode(decoded)
+              if decoded[end_idx:].strip():
+                  raise ValueError("Unexpected trailing characters in decoded GOOGLE_SERVICES_JSON_B64")
+              source = "GOOGLE_SERVICES_JSON_B64"
           else:
-              cleaned = re.sub(r"\s+", "", raw)
-              decoded = base64.b64decode(cleaned, validate=True).decode("utf-8")
-              data = json.loads(decoded)
-              with open("android/app/google-services.json", "w", encoding="utf-8") as f:
-                  json.dump(data, f, indent=2)
-              print("Wrote google-services.json from base64 secret")
+              raise RuntimeError("Missing both GOOGLE_SERVICES_JSON and GOOGLE_SERVICES_JSON_B64 secrets.")
+
+          with open("android/app/google-services.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          print(f"Wrote android/app/google-services.json from {source}")
           PY
           ls -la android/app/google-services.json
 
