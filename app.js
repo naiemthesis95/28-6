@@ -9,6 +9,7 @@ const FIREBASE_CONFIG = {
   appId: "1:43930809428:web:03b1791a3a9b90c02de9c1"
 };
 
+const WEB_CLIENT_ID = "43930809428-4j5fjpfst4eo8vg3g3a04niie7ukrgqs.apps.googleusercontent.com";
 const GITHUB_PAGES_URL = "https://naiemthesis95.github.io/28-6/";
 const OWNER_EMAIL = "naiem.thesis@gmail.com";
 const PARTNER_EMAIL = "bazilajawaid40@gmail.com";
@@ -1202,6 +1203,12 @@ async function cleanupListeners() {
 
 document.getElementById("signOutBtn").addEventListener("click", async () => {
   await cleanupListeners(); activeEmailKey = ""; lastDbErrorCode = "";
+  if (isNativeCapacitor()) {
+    const { FirebaseAuthentication } = getCapacitorPlugins();
+    if (FirebaseAuthentication?.signOut) {
+      await FirebaseAuthentication.signOut().catch(() => {});
+    }
+  }
   if (authSignOut) await authSignOut().catch(() => {});
   presence = { bliss: { online: false, at: 0 }, phool: { online: false, at: 0 } }; chatOpen = false; chatTemporaryOpen = false; chatMessages = [];
   ["mainView", "bottomNav", "signOutBtn", "rattleBtn", "rattleCooldownLabel", "presenceBar", "chatDrawer"].forEach((id) => document.getElementById(id).classList.add("hidden"));
@@ -1226,7 +1233,8 @@ function getCapacitorPlugins() {
   const plugins = window.Capacitor?.Plugins || {};
   return {
     Browser: plugins.Browser || null,
-    App: plugins.App || null
+    App: plugins.App || null,
+    FirebaseAuthentication: plugins.FirebaseAuthentication || null
   };
 }
 
@@ -1303,7 +1311,33 @@ async function initAuthAndSync() {
       await setPersistence(auth, browserLocalPersistence).catch(() => {});
 
       if (isNativeCapacitor()) {
-        const { Browser } = getCapacitorPlugins();
+        const { FirebaseAuthentication, Browser } = getCapacitorPlugins();
+        if (FirebaseAuthentication?.signInWithGoogle) {
+          setAuthStatus("Opening native Google Sign-In...");
+          try {
+            const nativeResult = await FirebaseAuthentication.signInWithGoogle({
+              clientId: WEB_CLIENT_ID,
+              skipNativeAuth: false
+            });
+            const idToken = nativeResult?.credential?.idToken || nativeResult?.idToken || "";
+            if (idToken) {
+              setAuthStatus("Completing Firebase session...");
+              const cred = GoogleAuthProvider.credential(idToken);
+              await signInWithCredential(auth, cred);
+              return;
+            }
+            if (auth.currentUser) {
+              return;
+            }
+            throw new Error("Native Google Sign-In did not return an ID token.");
+          } catch (err) {
+            setAuthStatus(formatAuthError(err));
+          } finally {
+            signInBtn.disabled = false;
+          }
+          return;
+        }
+
         const githubAuthUrl = getPagesAuthUrl();
         setAuthStatus("Opening browser for Google Sign-In...");
         try {
