@@ -1,7 +1,12 @@
-name: Build 28.6 Android APK
+name: Build Android APK
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-apk:
@@ -11,62 +16,66 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: 20
+          cache: npm
 
-      - name: Setup Java 21
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
-          distribution: "temurin"
-          java-version: "21"
+          distribution: temurin
+          java-version: 21
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Scaffold Capacitor WebView wrapper
+      - name: Install dependencies
         run: |
-          mkdir -p apk-app/www
-          cd apk-app
-          npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/android
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
 
-          cat << 'EOF' > capacitor.config.json
-          {
-            "appId": "com.blissphool.twentyightsix",
-            "appName": "28.6",
-            "webDir": "www",
-            "server": {
-              "url": "https://naiemthesis95.github.io/28.6/",
-              "cleartext": false
+      - name: Stage web assets into www
+        run: npm run stage
+
+      - name: Initialize Capacitor Android project
+        run: |
+          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
+            npx cap init "28.6" "com.naiem.corner286" --web-dir www
+          fi
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Ensure WebView supports Firebase Auth & local storage
+        run: |
+          MAIN_ACTIVITY="android/app/src/main/java/com/naiem/corner286/MainActivity.java"
+          if [ -f "$MAIN_ACTIVITY" ]; then
+            cat <<'EOF' > "$MAIN_ACTIVITY"
+          package com.naiem.corner286;
+
+          import android.os.Bundle;
+          import android.webkit.CookieManager;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+            @Override
+            public void onCreate(Bundle savedInstanceState) {
+              super.onCreate(savedInstanceState);
+              CookieManager.getInstance().setAcceptCookie(true);
+              CookieManager.getInstance().setAcceptThirdPartyCookies(
+                this.getBridge().getWebView(),
+                true
+              );
             }
           }
           EOF
-
-          cat << 'EOF' > www/index.html
-          <!DOCTYPE html>
-          <html><head><meta charset="utf-8"><title>28.6</title></head><body></body></html>
-          EOF
-
-          npx cap add android
-          npx cap sync android
-
-      - name: Apply exact logo.png as Android launcher icon
-        run: |
-          if [ ! -f logo.png ]; then
-            echo "logo.png not found in repository root"
-            exit 1
           fi
-          rm -rf apk-app/android/app/src/main/res/mipmap-anydpi-v26
-          for dir in apk-app/android/app/src/main/res/mipmap-*; do
-            cp logo.png "$dir/ic_launcher.png"
-            cp logo.png "$dir/ic_launcher_round.png"
-            cp logo.png "$dir/ic_launcher_foreground.png" 2>/dev/null || true
-          done
 
-      - name: Build Debug APK
-        working-directory: apk-app/android
+      - name: Build debug APK
+        working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
@@ -74,5 +83,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 28-6-debug-apk
-          path: apk-app/android/app/build/outputs/apk/debug/app-debug.apk
+          name: android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
