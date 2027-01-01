@@ -134,6 +134,11 @@ jobs:
           PY
           npx cap sync android
 
+      - name: Check Android Gradle plugin wiring
+        run: |
+          grep -nE "capacitor-cordova-android-plugins|google-services|firebase-auth|com\.google\.gms" android/app/build.gradle android/build.gradle || true
+          cat android/app/src/main/assets/capacitor.plugins.json || true
+
       - name: Sync logo.png into Android launcher mipmaps
         run: |
           python3 -m pip install --quiet --upgrade pip
