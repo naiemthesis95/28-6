@@ -95,6 +95,8 @@ let chatTemporaryOpen = false;
 let chatPurgeTimer = null;
 let lastDbErrorCode = "";
 let lastSeenRattleTs = 0;
+let authInitialized = false;
+let authTriggerFn = null;
 
 let presence = { bliss: { online: false, at: 0 }, phool: { online: false, at: 0 } };
 let dbInstance = null;
@@ -1208,114 +1210,137 @@ document.getElementById("signOutBtn").addEventListener("click", async () => {
 });
 
 function formatAuthError(err) {
-  const code = err?.code || "auth-failed";
+  const code = err?.code || err?.name || "auth-failed";
   if (code === "auth/unauthorized-domain") return "Domain not authorized in Firebase Auth settings.";
   if (code === "auth/network-request-failed") return "Network error during sign-in. Check connection/VPN.";
   if (code === "auth/web-storage-unsupported") return "Browser/WebView blocked local storage for login.";
   return `Sign-in error: ${code}`;
 }
 
-async function initAuthAndSync() {
-  const { initializeApp } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js");
-  const { getAuth, GoogleAuthProvider, setPersistence, browserLocalPersistence, signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
-  const { getDatabase, ref, set, remove, onValue, onDisconnect } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
+function isNativeCapacitor() {
+  return Boolean(window.Capacitor?.isNativePlatform?.());
+}
 
-  const app = initializeApp(FIREBASE_CONFIG);
-  const auth = getAuth(app);
-  await setPersistence(auth, browserLocalPersistence).catch((err) => {
-    setAuthStatus(formatAuthError(err));
-  });
-  const db = getDatabase(app);
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: "select_account" });
-
-  dbInstance = db; fbSet = set; fbRemove = remove; fbOnDisconnect = onDisconnect; authSignOut = () => signOut(auth);
-
-  getRedirectResult(auth).catch((err) => {
-    if (err?.code) setAuthStatus(formatAuthError(err));
-  });
-
-  const signInBtn = document.getElementById("googleSignInBtn");
-  signInBtn.addEventListener("click", async () => {
-    signInBtn.disabled = true;
-    setAuthStatus("Opening Google Sign-In...");
-    await setPersistence(auth, browserLocalPersistence).catch(() => {});
-    try {
-      await signInWithPopup(auth, provider);
-    } catch (popupErr) {
-      const code = popupErr?.code || "";
-      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-        setAuthStatus("Sign-in cancelled. Tap Continue with Google to try again.");
-      } else {
-        setAuthStatus("Switching to redirect sign-in...");
-        try {
-          await signInWithRedirect(auth, provider);
-          return;
-        } catch (redirErr) {
-          setAuthStatus(formatAuthError(redirErr || popupErr));
-        }
-      }
-    } finally {
-      signInBtn.disabled = false;
-    }
-  });
-
-  onAuthStateChanged(auth, async (user) => {
-    if (!user) {
-      signInBtn.disabled = false;
+const fallbackSignInBtn = document.getElementById("googleSignInBtn");
+if (fallbackSignInBtn) {
+  fallbackSignInBtn.disabled = false;
+  fallbackSignInBtn.addEventListener("click", () => {
+    if (authInitialized && typeof authTriggerFn === "function") {
+      authTriggerFn();
       return;
     }
-    const email = (user.email || "").trim().toLowerCase();
-    if (!ALLOWED_EMAILS.includes(email)) {
-      setAuthStatus(`Not allowed: ${email || "unknown account"}`);
-      signInBtn.disabled = false;
-      return;
-    }
-    await user.getIdToken(false).catch(() => {});
-    activeEmailKey = email;
-    const cached = readLocalCache(email); if (cached) state = cached;
-    const role = email === PARTNER_EMAIL ? "phool" : "bliss";
-    await cleanupListeners();
-
-    dbRef = ref(dbInstance, "our_space/state"); presenceRef = ref(dbInstance, "our_space/presence");
-    myPresenceRef = ref(dbInstance, `our_space/presence/${role}`); chatRef = ref(dbInstance, "our_space/chat");
-
-    const markOnline = () => {
-      if (!myPresenceRef) return;
-      fbSet(myPresenceRef, { online: true, at: Date.now() }).catch((err) => { lastDbErrorCode = err?.code || "permission-denied"; setSyncBanner(`Presence sync error (${lastDbErrorCode}) for ${email}.`); renderPresence(); });
-    };
-    markOnline(); fbOnDisconnect(myPresenceRef).set({ online: false, at: Date.now() }).catch(() => {});
-    heartbeatTimer = setInterval(markOnline, 30000);
-
-    unsubscribeDb = onValue(dbRef, (snap) => {
-      if (snap.exists()) {
-        state = normalizeState(snap.val()); lastDbErrorCode = ""; setSyncBanner("");
-        promoteExpiredArchives(false);
-        writeLocalCache();
-        checkIncomingRattle(); renderRattleCooldown(); renderCycleTab(); renderInsightTab(); renderProfile();
-      }
-    }, (err) => { lastDbErrorCode = err?.code || "permission-denied"; setSyncBanner(`Read error (${lastDbErrorCode}). Verify Realtime Database Rules for ${email}.`); renderPresence(); });
-
-    unsubscribePresence = onValue(presenceRef, (snap) => {
-      const val = snap.val() || {};
-      presence = { bliss: val.bliss || presence.bliss || { online: false, at: 0 }, phool: val.phool || presence.phool || { online: false, at: 0 } };
-      presence[role] = { online: true, at: Date.now() }; renderPresence();
-    });
-
-    unsubscribeChat = onValue(chatRef, (snap) => {
-      const raw = snap.val() || {};
-      chatMessages = Object.entries(raw)
-        .map(([k, v]) => ({ ...(v || {}), key: v?.key || k }))
-        .sort((a, b) => (a.ts || 0) - (b.ts || 0));
-      renderPresence();
-      if (chatOpen) {
-        renderChatMessages();
-        markIncomingSeenAndPurge();
-      }
-    });
-
-    enterApp(role);
+    setAuthStatus("Auth module still loading or blocked (check network/WebView).");
   });
 }
 
-initAuthAndSync();
+async function initAuthAndSync() {
+  const signInBtn = document.getElementById("googleSignInBtn");
+  try {
+    const { initializeApp } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js");
+    const { getAuth, GoogleAuthProvider, setPersistence, browserLocalPersistence, signInWithPopup, signOut, onAuthStateChanged } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
+    const { getDatabase, ref, set, remove, onValue, onDisconnect } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
+
+    const app = initializeApp(FIREBASE_CONFIG);
+    const auth = getAuth(app);
+    await setPersistence(auth, browserLocalPersistence).catch((err) => {
+      setAuthStatus(formatAuthError(err));
+    });
+    const db = getDatabase(app);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+
+    dbInstance = db; fbSet = set; fbRemove = remove; fbOnDisconnect = onDisconnect; authSignOut = () => signOut(auth);
+
+    authTriggerFn = async () => {
+      if (!signInBtn) return;
+      if (isNativeCapacitor()) {
+        setAuthStatus("Google Sign-In redirect is disabled inside the APK. Sign in via your GitHub link in Chrome, or add a native Google ID-token plugin.");
+        return;
+      }
+      signInBtn.disabled = true;
+      setAuthStatus("Opening Google Sign-In...");
+      await setPersistence(auth, browserLocalPersistence).catch(() => {});
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (popupErr) {
+        const code = popupErr?.code || "";
+        if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+          setAuthStatus("Sign-in cancelled. Tap Continue with Google to try again.");
+        } else {
+          setAuthStatus(formatAuthError(popupErr));
+        }
+      } finally {
+        signInBtn.disabled = false;
+      }
+    };
+
+    onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        if (signInBtn) signInBtn.disabled = false;
+        return;
+      }
+      const email = (user.email || "").trim().toLowerCase();
+      if (!ALLOWED_EMAILS.includes(email)) {
+        setAuthStatus(`Not allowed: ${email || "unknown account"}`);
+        if (signInBtn) signInBtn.disabled = false;
+        return;
+      }
+      await user.getIdToken(false).catch(() => {});
+      activeEmailKey = email;
+      const cached = readLocalCache(email); if (cached) state = cached;
+      const role = email === PARTNER_EMAIL ? "phool" : "bliss";
+      await cleanupListeners();
+
+      dbRef = ref(dbInstance, "our_space/state"); presenceRef = ref(dbInstance, "our_space/presence");
+      myPresenceRef = ref(dbInstance, `our_space/presence/${role}`); chatRef = ref(dbInstance, "our_space/chat");
+
+      const markOnline = () => {
+        if (!myPresenceRef) return;
+        fbSet(myPresenceRef, { online: true, at: Date.now() }).catch((err) => { lastDbErrorCode = err?.code || "permission-denied"; setSyncBanner(`Presence sync error (${lastDbErrorCode}) for ${email}.`); renderPresence(); });
+      };
+      markOnline(); fbOnDisconnect(myPresenceRef).set({ online: false, at: Date.now() }).catch(() => {});
+      heartbeatTimer = setInterval(markOnline, 30000);
+
+      unsubscribeDb = onValue(dbRef, (snap) => {
+        if (snap.exists()) {
+          state = normalizeState(snap.val()); lastDbErrorCode = ""; setSyncBanner("");
+          promoteExpiredArchives(false);
+          writeLocalCache();
+          checkIncomingRattle(); renderRattleCooldown(); renderCycleTab(); renderInsightTab(); renderProfile();
+        }
+      }, (err) => { lastDbErrorCode = err?.code || "permission-denied"; setSyncBanner(`Read error (${lastDbErrorCode}). Verify Realtime Database Rules for ${email}.`); renderPresence(); });
+
+      unsubscribePresence = onValue(presenceRef, (snap) => {
+        const val = snap.val() || {};
+        presence = { bliss: val.bliss || presence.bliss || { online: false, at: 0 }, phool: val.phool || presence.phool || { online: false, at: 0 } };
+        presence[role] = { online: true, at: Date.now() }; renderPresence();
+      });
+
+      unsubscribeChat = onValue(chatRef, (snap) => {
+        const raw = snap.val() || {};
+        chatMessages = Object.entries(raw)
+          .map(([k, v]) => ({ ...(v || {}), key: v?.key || k }))
+          .sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        renderPresence();
+        if (chatOpen) {
+          renderChatMessages();
+          markIncomingSeenAndPurge();
+        }
+      });
+
+      enterApp(role);
+    });
+
+    authInitialized = true;
+    window.__authReady = true;
+  } catch (err) {
+    authInitialized = false;
+    window.__authReady = false;
+    if (signInBtn) signInBtn.disabled = false;
+    setAuthStatus(formatAuthError(err));
+  }
+}
+
+initAuthAndSync().catch((err) => {
+  setAuthStatus(formatAuthError(err));
+});
