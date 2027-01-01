@@ -142,7 +142,6 @@ jobs:
       - name: Check MainActivity & Firebase resources
         run: |
           cat android/app/src/main/java/com/naiem/corner286/MainActivity.java || true
-          grep -rn "default_web_client_id\|google_app_id" android/app/build/generated/res/ || true
 
       - name: Sync logo.png into Android launcher mipmaps
         run: |
@@ -190,6 +189,12 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
+
+      - name: Verify Firebase resources & APK contents
+        run: |
+          find android/app/build/generated -iname "*values*" -o -iname "*google*" | head -n 40 || true
+          grep -rn "default_web_client_id\|google_app_id" android/app/build/generated/ || true
+          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -iE "google-services|capacitor\.plugins|classes\.dex" || true
 
       - name: Extract SHA-1 and SHA-256 fingerprints
         run: |
