@@ -48,15 +48,24 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import shutil
+          import xml.etree.ElementTree as ET
 
           res_root = Path("android/app/src/main/res")
           strings_xml = res_root / "values/strings.xml"
           if strings_xml.exists():
-              xml = strings_xml.read_text(encoding="utf-8")
-              xml = xml.replace(">Corner 286<", ">28.6<")
-              strings_xml.write_text(xml, encoding="utf-8")
+              tree = ET.parse(strings_xml)
+              root = tree.getroot()
+              changed = False
+              for elem in root.findall("string"):
+                  name = elem.attrib.get("name")
+                  if name in ("app_name", "title_activity_main"):
+                      elem.text = "28.6"
+                      changed = True
+              if changed:
+                  tree.write(strings_xml, encoding="utf-8", xml_declaration=True)
+                  print("Updated strings.xml app_name -> 28.6")
 
-          # Copy existing mipmap folders if present in repo
+          # Prefer existing mipmap folders if present in the repo
           for candidate_dir in (Path("res"), Path("assets/icons"), Path("icons")):
               if (candidate_dir / "mipmap-mdpi").exists():
                   for mipmap in res_root.glob("mipmap-*"):
@@ -68,22 +77,48 @@ jobs:
                   print(f"Copied mipmap resources from {candidate_dir}")
                   break
           else:
-              # Fallback: look for a single icon/logo image file and copy into ic_launcher* slots
               candidates = [
                   "icon.png", "logo.png", "favicon.png", "apple-touch-icon.png",
                   "www/icon.png", "www/logo.png", "www/favicon.png", "www/apple-touch-icon.png",
                   "assets/icon.png", "assets/logo.png"
               ]
               src_img = next((Path(p) for p in candidates if Path(p).is_file()), None)
-              if src_img:
-                  for mipmap in res_root.glob("mipmap-*"):
-                      for target_name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
-                          target = mipmap / target_name
-                          if target.exists():
-                              shutil.copy2(src_img, target)
-                  print(f"Copied {src_img} into mipmap launcher icons")
-              else:
+              if not src_img:
                   print("No custom icon file found in repo; keeping Capacitor default icon.")
+                  raise SystemExit(0)
+
+              sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              try:
+                  from PIL import Image, ImageOps
+                  base = Image.open(src_img).convert("RGBA")
+                  for folder, px in sizes.items():
+                      out_dir = res_root / folder
+                      if not out_dir.exists():
+                          continue
+                      legacy = base.resize((px, px), Image.Resampling.LANCZOS)
+                      for name in ("ic_launcher.png", "ic_launcher_round.png"):
+                          legacy.save(out_dir / name)
+
+                      fg_canvas = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+                      inner = int(px * 0.66)
+                      fitted = ImageOps.contain(base, (inner, inner), Image.Resampling.LANCZOS)
+                      offset = ((px - fitted.width) // 2, (px - fitted.height) // 2)
+                      fg_canvas.alpha_composite(fitted, offset)
+                      fg_canvas.save(out_dir / "ic_launcher_foreground.png")
+                  print(f"Padded and resized {src_img} into mipmap-* folders")
+              except ImportError:
+                  for folder in sizes:
+                      out_dir = res_root / folder
+                      if out_dir.exists():
+                          for name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                              shutil.copy2(src_img, out_dir / name)
+                  print(f"Pillow unavailable; copied {src_img} without padding")
           PY
 
       - name: Inject google-services.json & keystore
