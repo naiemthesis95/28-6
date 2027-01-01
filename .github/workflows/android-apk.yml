@@ -32,11 +32,24 @@ jobs:
           rm -rf www
           mkdir -p www
           cp index.html styles.css app.js www/
-          if [ -f logo.png ]; then
-            cp logo.png www/
+
+          LOGO_SRC=""
+          for candidate in "logo.png" "assets/logo.png" "public/logo.png" "img/logo.png"; do
+            if [ -f "$candidate" ]; then
+              LOGO_SRC="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$LOGO_SRC" ]; then
+            echo "ERROR: logo.png not found in repo"
+            exit 1
           fi
 
-      - name: Install Capacitor & build Android project
+          cp "$LOGO_SRC" www/logo.png
+          ls -la www
+
+      - name: Install Capacitor & sync Android project
         run: |
           if [ ! -f package.json ]; then
             npm init -y >/dev/null 2>&1
@@ -49,6 +62,25 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+
+      - name: Sync logo.png into Android launcher mipmaps
+        run: |
+          python3 - <<'PY'
+          import shutil
+          from pathlib import Path
+
+          src = Path("www/logo.png")
+          res_root = Path("android/app/src/main/res")
+          if src.exists() and res_root.exists():
+              for mipmap in res_root.glob("mipmap-*"):
+                  for name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                      dst = mipmap / name
+                      if dst.exists():
+                          shutil.copyfile(src, dst)
+          PY
+
+      - name: Verify logo inside Android assets
+        run: ls -la android/app/src/main/assets/public/logo.png
 
       - name: Build debug APK
         working-directory: android
