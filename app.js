@@ -1221,6 +1221,14 @@ function isNativeCapacitor() {
   return Boolean(window.Capacitor?.isNativePlatform?.());
 }
 
+function getCapacitorPlugins() {
+  const plugins = window.Capacitor?.Plugins || {};
+  return {
+    Browser: plugins.Browser || null,
+    App: plugins.App || null
+  };
+}
+
 const fallbackSignInBtn = document.getElementById("googleSignInBtn");
 if (fallbackSignInBtn) {
   fallbackSignInBtn.disabled = false;
@@ -1237,7 +1245,16 @@ async function initAuthAndSync() {
   const signInBtn = document.getElementById("googleSignInBtn");
   try {
     const { initializeApp } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js");
-    const { getAuth, GoogleAuthProvider, setPersistence, browserLocalPersistence, signInWithPopup, signOut, onAuthStateChanged } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
+    const {
+      getAuth,
+      GoogleAuthProvider,
+      setPersistence,
+      browserLocalPersistence,
+      signInWithPopup,
+      signInWithCredential,
+      signOut,
+      onAuthStateChanged
+    } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
     const { getDatabase, ref, set, remove, onValue, onDisconnect } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
 
     const app = initializeApp(FIREBASE_CONFIG);
@@ -1251,15 +1268,49 @@ async function initAuthAndSync() {
 
     dbInstance = db; fbSet = set; fbRemove = remove; fbOnDisconnect = onDisconnect; authSignOut = () => signOut(auth);
 
+    const { App } = getCapacitorPlugins();
+    if (isNativeCapacitor() && App?.addListener && !window.__cornerAppUrlListenerAdded) {
+      window.__cornerAppUrlListenerAdded = true;
+      App.addListener("appUrlOpen", async ({ url }) => {
+        try {
+          const parsed = new URL(url);
+          const hashParams = new URLSearchParams((parsed.hash || "").replace(/^#/, ""));
+          const idToken = hashParams.get("id_token") || parsed.searchParams.get("id_token");
+          if (idToken) {
+            setAuthStatus("Completing Google Sign-In...");
+            const cred = GoogleAuthProvider.credential(idToken);
+            await signInWithCredential(auth, cred);
+          }
+        } catch (e) {
+          setAuthStatus(formatAuthError(e));
+        }
+      });
+    }
+
     authTriggerFn = async () => {
       if (!signInBtn) return;
+      signInBtn.disabled = true;
+      await setPersistence(auth, browserLocalPersistence).catch(() => {});
+
       if (isNativeCapacitor()) {
-        setAuthStatus("Google Sign-In redirect is disabled inside the APK. Sign in via your GitHub link in Chrome, or add a native Google ID-token plugin.");
+        const { Browser } = getCapacitorPlugins();
+        const githubAuthUrl = `${window.location.origin}${window.location.pathname}?apk_auth=1`;
+        setAuthStatus("Opening browser for Google Sign-In...");
+        try {
+          if (Browser?.open) {
+            await Browser.open({ url: githubAuthUrl });
+          } else {
+            window.open(githubAuthUrl, "_blank", "noopener,noreferrer");
+          }
+        } catch (err) {
+          setAuthStatus(formatAuthError(err));
+        } finally {
+          signInBtn.disabled = false;
+        }
         return;
       }
-      signInBtn.disabled = true;
+
       setAuthStatus("Opening Google Sign-In...");
-      await setPersistence(auth, browserLocalPersistence).catch(() => {});
       try {
         await signInWithPopup(auth, provider);
       } catch (popupErr) {
