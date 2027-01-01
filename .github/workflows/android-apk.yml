@@ -66,17 +66,37 @@ jobs:
       - name: Sync logo.png into Android launcher mipmaps
         run: |
           python3 - <<'PY'
-          import shutil
           from pathlib import Path
+          from PIL import Image, ImageOps
 
-          src = Path("www/logo.png")
+          src_path = Path("www/logo.png")
           res_root = Path("android/app/src/main/res")
-          if src.exists() and res_root.exists():
-              for mipmap in res_root.glob("mipmap-*"):
-                  for name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
-                      dst = mipmap / name
-                      if dst.exists():
-                          shutil.copyfile(src, dst)
+          if not src_path.exists() or not res_root.exists():
+              raise SystemExit(0)
+
+          base = Image.open(src_path).convert("RGBA")
+
+          for mipmap in sorted(res_root.glob("mipmap-*")):
+              for name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                  dst = mipmap / name
+                  if not dst.exists():
+                      continue
+                  with Image.open(dst) as existing:
+                      size = existing.size
+
+                  scale = 0.62 if "foreground" in name else 0.76
+                  inner = max(1, int(size[0] * scale))
+                  fitted = ImageOps.contain(base, (inner, inner), Image.Resampling.LANCZOS)
+
+                  canvas = Image.new(
+                      "RGBA",
+                      size,
+                      (255, 255, 255, 255) if "foreground" not in name else (0, 0, 0, 0),
+                  )
+                  ox = (size[0] - fitted.width) // 2
+                  oy = (size[1] - fitted.height) // 2
+                  canvas.paste(fitted, (ox, oy), fitted)
+                  canvas.save(dst, "PNG")
           PY
 
       - name: Verify logo inside Android assets
