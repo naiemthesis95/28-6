@@ -14,6 +14,7 @@ const PARTNER_EMAIL = "bazilajawaid40@gmail.com";
 const ALLOWED_EMAILS = [OWNER_EMAIL, PARTNER_EMAIL];
 
 const RATTLE_COOLDOWN_MS = 5.5 * 60 * 60 * 1000;
+const ARCHIVE_DELAY_MS = 24 * 60 * 60 * 1000;
 const MAX_POCKET_NOTES = 10;
 const MET_DATE = new Date(2024, 5, 28); // June 28, 2024 local
 
@@ -90,6 +91,7 @@ let milestoneExpanded = false;
 let activeEmailKey = "";
 let calViewDate = new Date();
 let chatOpen = false;
+let chatTemporaryOpen = false;
 let chatPurgeTimer = null;
 let lastDbErrorCode = "";
 let lastSeenRattleTs = 0;
@@ -110,6 +112,7 @@ let unsubscribeChat = null;
 let heartbeatTimer = null;
 let cooldownTimer = null;
 let insightTimer = null;
+let archiveTimer = null;
 let toastTimer = null;
 
 let state = {
@@ -142,6 +145,10 @@ let state = {
     phool: { sizes: "", orders: "", comfort: "", beauty: "", scent: "", trivia: "" }
   },
   cornerPlacements: {
+    bliss: {},
+    phool: {}
+  },
+  cornerMarkedAt: {
     bliss: {},
     phool: {}
   },
@@ -220,13 +227,88 @@ function normalizeState(raw) {
       bliss: { ...(safe.cornerPlacements?.bliss || {}) },
       phool: { ...(safe.cornerPlacements?.phool || {}) }
     },
+    cornerMarkedAt: {
+      bliss: { ...(safe.cornerMarkedAt?.bliss || {}) },
+      phool: { ...(safe.cornerMarkedAt?.phool || {}) }
+    },
     ourCornerConfirmed: {
       bliss: { ...(safe.ourCornerConfirmed?.bliss || {}) },
       phool: { ...(safe.ourCornerConfirmed?.phool || {}) }
     },
-    customCornerNotes: Array.isArray(safe.customCornerNotes) ? safe.customCornerNotes.slice(0, 40) : [],
-    cornerArchives: Array.isArray(safe.cornerArchives) ? safe.cornerArchives.slice(0, 60) : []
+    customCornerNotes: Array.isArray(safe.customCornerNotes) ? safe.customCornerNotes.slice(0, 60) : [],
+    cornerArchives: Array.isArray(safe.cornerArchives) ? safe.cornerArchives.slice(0, 100) : []
   };
+}
+
+function promoteExpiredArchives(silent = true) {
+  const now = Date.now();
+  let changed = false;
+  const archives = Array.isArray(state.cornerArchives) ? [...state.cornerArchives] : [];
+  const existingKeys = new Set(archives.map((a) => a.archiveKey).filter(Boolean));
+
+  ["bliss", "phool"].forEach((role) => {
+    const label = role === "phool" ? "Phool" : "Bliss";
+    const fields = CORNER_FIELDS[role] || [];
+    const prof = state.profiles?.[role] || {};
+    const places = state.cornerPlacements?.[role] || {};
+    const marked = state.cornerMarkedAt?.[role] || {};
+
+    fields.forEach((f) => {
+      const markedTs = Number(marked[f.key] || 0);
+      const val = String(prof[f.key] || "").trim();
+      if (!markedTs || !val) return;
+      if (now - markedTs >= ARCHIVE_DELAY_MS) {
+        const dest = places[f.key] === "our" ? "our" : "mine";
+        const archiveKey = `field_${role}_${f.key}_${markedTs}`;
+        if (!existingKeys.has(archiveKey)) {
+          existingKeys.add(archiveKey);
+          archives.unshift({
+            archiveKey,
+            byRole: role,
+            by: label,
+            title: f.label,
+            text: val,
+            dest,
+            at: new Date(markedTs + ARCHIVE_DELAY_MS).toLocaleString()
+          });
+          changed = true;
+        }
+      }
+    });
+  });
+
+  const remainingCustom = [];
+  (state.customCornerNotes || []).forEach((n) => {
+    const markedTs = Number(n.markedAt || 0);
+    if (markedTs && now - markedTs >= ARCHIVE_DELAY_MS) {
+      const archiveKey = `custom_${n.id || markedTs}`;
+      if (!existingKeys.has(archiveKey)) {
+        existingKeys.add(archiveKey);
+        archives.unshift({
+          archiveKey,
+          byRole: n.byRole || "bliss",
+          by: n.by || "Bliss",
+          title: n.title || "Custom Note",
+          text: n.text || "",
+          dest: n.dest === "our" ? "our" : "mine",
+          at: new Date(markedTs + ARCHIVE_DELAY_MS).toLocaleString()
+        });
+      }
+      changed = true;
+    } else {
+      remainingCustom.push(n);
+    }
+  });
+
+  if (changed) {
+    state.customCornerNotes = remainingCustom.slice(0, 60);
+    state.cornerArchives = archives.slice(0, 100);
+    writeLocalCache();
+    if (!silent && dbRef && fbSet) {
+      fbSet(dbRef, sanitizeForFirebase(state)).catch(() => {});
+    }
+  }
+  return changed;
 }
 
 function showToast(msg) {
@@ -254,6 +336,7 @@ function readLocalCache(key) {
 
 function saveState(toastMsg = "Saved") {
   state = normalizeState(state);
+  promoteExpiredArchives(true);
   writeLocalCache();
   if (dbRef && fbSet) {
     fbSet(dbRef, sanitizeForFirebase(state))
@@ -326,6 +409,10 @@ function getUnseenFrom(role) {
   return chatMessages.filter((m) => m.byRole === role && !(m.seenBy && m.seenBy[currentUserRole]));
 }
 
+function hasAnyPendingIncoming() {
+  return chatMessages.some((m) => m.byRole !== currentUserRole && !(m.repliedBy && m.repliedBy[currentUserRole]));
+}
+
 function renderPresence() {
   const blissOn = isOnlineFresh(presence.bliss);
   const phoolOn = isOnlineFresh(presence.phool);
@@ -352,8 +439,18 @@ function renderPresence() {
     }
   });
 
-  if (!both && getUnseenFrom(currentUserRole === "bliss" ? "phool" : "bliss").length === 0) {
+  if (both) {
+    chatOpen = true;
+    chatTemporaryOpen = false;
+    document.getElementById("chatDrawer").classList.remove("hidden");
+    const otherRole = currentUserRole === "bliss" ? "phool" : "bliss";
+    document.getElementById("chatTitle").textContent = `Chat with ${otherRole === "phool" ? "Phool" : "Bliss"}`;
+    renderKeepsakeTray();
+    renderEmojiTray();
+    renderChatMessages();
+  } else if (!chatTemporaryOpen || !hasAnyPendingIncoming()) {
     chatOpen = false;
+    chatTemporaryOpen = false;
     document.getElementById("chatDrawer").classList.add("hidden");
   }
 }
@@ -422,17 +519,17 @@ function renderChatMessages() {
       const replyText = window.prompt(`Reply to ${m.by || "partner"}:`);
       if (replyText === null) return;
       const clean = replyText.trim();
-      if (clean) sendChatMessage(`↳ ${clean}`, null);
+      if (clean && bothOnline()) sendChatMessage(`↳ ${clean}`, null);
       m.repliedBy = { ...(m.repliedBy || {}), [currentUserRole]: true };
       deleteChatMessageForBoth(m.key);
-      showToast("Replied & cleared for both");
+      showToast(clean && !bothOnline() ? "Cleared (partner offline for reply)" : "Replied & cleared for both");
     });
     box.appendChild(div);
   });
   box.scrollTop = box.scrollHeight;
 }
 function sendChatMessage(text, keepsake = null) {
-  if (!bothOnline()) { showToast("Both must be online to chat"); return; }
+  if (!bothOnline()) { showToast("Both must be online to send new messages"); return; }
   const clean = String(text || "").trim(); if (!clean && !keepsake) return;
   const msg = {
     key: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -454,7 +551,7 @@ function sendChatMessage(text, keepsake = null) {
   }
 }
 function sendEmojiReaction(emoji) {
-  if (!bothOnline()) { showToast("Both must be online to chat"); return; }
+  if (!bothOnline()) { showToast("Both must be online to send new messages"); return; }
   const msg = {
     key: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     byRole: currentUserRole,
@@ -766,7 +863,7 @@ function renderStagedNotes() {
   stagedCornerNotes.forEach((n, idx) => {
     const div = document.createElement("div");
     div.className = "staged-note-item";
-    div.innerHTML = `<strong>${escapeHtml(n.title || "Custom Note")}</strong> · <span class="small-muted">${n.dest === "our" ? "Shift to Our Corner" : "Keep in My Corner"}</span><div>${escapeHtml(n.text)}</div><button type="button" class="mini-btn mt-8" data-rm="${idx}">Remove</button>`;
+    div.innerHTML = `<strong>${escapeHtml(n.title || "Custom Note")}</strong> · <span class="small-muted">${n.dest === "our" ? "Shift to Our Corner" : "Keep in My Corner"} · archives in 24h</span><div>${escapeHtml(n.text)}</div><button type="button" class="mini-btn mt-8" data-rm="${idx}">Remove</button>`;
     div.querySelector("[data-rm]")?.addEventListener("click", () => {
       stagedCornerNotes.splice(idx, 1);
       renderStagedNotes();
@@ -780,18 +877,19 @@ function renderPreviousArchives() {
   const list = Array.isArray(state.cornerArchives) ? state.cornerArchives : [];
   box.innerHTML = "";
   if (!list.length) {
-    box.innerHTML = `<div class="empty-state">Notes shifted to My Corner or Our Corner appear here after Save Corner.</div>`;
+    box.innerHTML = `<div class="empty-state">Marked entries shift here automatically after 24 hours.</div>`;
     return;
   }
-  list.slice(0, 20).forEach((item) => {
+  list.slice(0, 30).forEach((item) => {
     const div = document.createElement("div");
     div.className = "archive-item";
-    div.innerHTML = `<div><span class="shared-author">${escapeHtml(item.by || "Bliss")}:</span> <strong>${escapeHtml(item.title || "Note")}</strong> — ${escapeHtml(item.text || "")}</div><div class="archive-meta">Shifted to ${item.dest === "our" ? "Our Corner" : "My Corner"} · ${escapeHtml(item.at || "")}</div>`;
+    div.innerHTML = `<div><span class="shared-author">${escapeHtml(item.by || "Bliss")}:</span> <strong>${escapeHtml(item.title || "Note")}</strong> — ${escapeHtml(item.text || "")}</div><div class="archive-meta">From ${item.dest === "our" ? "Our Corner" : "My Corner"} · ${escapeHtml(item.at || "")}</div>`;
     box.appendChild(div);
   });
 }
 
 function renderProfile() {
+  promoteExpiredArchives(false);
   document.querySelectorAll("#profileSeg button").forEach((b) => b.classList.toggle("active", b.dataset.who === currentCornerTab));
   const banner = document.getElementById("cornerBanner");
   const acc = document.getElementById("accordions");
@@ -847,8 +945,8 @@ function renderProfile() {
   const places = state.cornerPlacements?.[currentUserRole] || {};
 
   banner.textContent = currentUserRole === "phool"
-    ? "My Corner (Phool) — choose whether to keep each entry here or shift it to Our Corner."
-    : "My Corner (Bliss) — choose whether to keep each entry here or shift it to Our Corner.";
+    ? "My Corner (Phool) — marked entries archive after 24 hours."
+    : "My Corner (Bliss) — marked entries archive after 24 hours.";
 
   fields.forEach((f, idx) => {
     const mode = places[f.key] === "our" ? "our" : "mine";
@@ -866,14 +964,16 @@ function renderProfile() {
     `;
     det.querySelector("[data-place-toggle]")?.addEventListener("click", () => {
       const ta = det.querySelector("textarea[data-field]");
-      state.profiles[currentUserRole] = { ...(state.profiles[currentUserRole] || {}), [f.key]: ta ? ta.value : (prof[f.key] || "") };
+      const textVal = ta ? ta.value : (prof[f.key] || "");
+      state.profiles[currentUserRole] = { ...(state.profiles[currentUserRole] || {}), [f.key]: textVal };
       const nextMode = mode === "our" ? "mine" : "our";
       state.cornerPlacements[currentUserRole] = { ...(state.cornerPlacements[currentUserRole] || {}), [f.key]: nextMode };
+      state.cornerMarkedAt[currentUserRole] = { ...(state.cornerMarkedAt[currentUserRole] || {}), [f.key]: Date.now() };
       state.ourCornerConfirmed[currentUserRole] = {
         ...(state.ourCornerConfirmed[currentUserRole] || {}),
-        [f.key]: nextMode === "our" && Boolean((ta ? ta.value : "").trim())
+        [f.key]: nextMode === "our" && Boolean(textVal.trim())
       };
-      saveState(nextMode === "our" ? "Shifted to Our Corner" : "Kept in My Corner");
+      saveState(nextMode === "our" ? "Shifted to Our Corner (archives in 24h)" : "Kept in My Corner (archives in 24h)");
       renderProfile();
     });
     acc.appendChild(det);
@@ -904,10 +1004,11 @@ function switchTab(tab) {
 
 function openChatWithPartner(targetRole) {
   if (targetRole === currentUserRole) return;
-  const hasUnseen = getUnseenFrom(targetRole).length > 0;
-  if (!bothOnline() && !hasUnseen) { showToast("Both Bliss and Phool must be green/online to chat"); return; }
+  const hasPending = chatMessages.some((m) => m.byRole === targetRole && !(m.repliedBy && m.repliedBy[currentUserRole]));
+  if (!bothOnline() && !hasPending) { showToast("Both Bliss and Phool must be green/online to chat"); return; }
   switchTab("insight");
   chatOpen = true;
+  chatTemporaryOpen = !bothOnline();
   document.getElementById("chatDrawer").classList.remove("hidden");
   document.getElementById("chatTitle").textContent = `Chat with ${targetRole === "phool" ? "Phool" : "Bliss"}`;
   renderKeepsakeTray();
@@ -924,6 +1025,7 @@ function enterApp(role) {
   stagedCornerNotes = [];
   milestoneExpanded = false;
   chatOpen = false;
+  chatTemporaryOpen = false;
   presence[role] = { online: true, at: Date.now() };
 
   document.getElementById("authView").classList.add("hidden");
@@ -938,7 +1040,13 @@ function enterApp(role) {
   if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => {});
   clearInterval(cooldownTimer); cooldownTimer = setInterval(renderRattleCooldown, 30000);
   clearInterval(insightTimer); insightTimer = setInterval(() => { if (!document.getElementById("tabInsight").classList.contains("hidden")) renderInsightTab(); }, 30000);
+  clearInterval(archiveTimer); archiveTimer = setInterval(() => {
+    if (promoteExpiredArchives(false)) {
+      if (!document.getElementById("tabCorner").classList.contains("hidden")) renderProfile();
+    }
+  }, 60000);
 
+  promoteExpiredArchives(false);
   switchTab("cycle"); renderPresence(); renderRattleCooldown();
 }
 
@@ -948,6 +1056,7 @@ document.getElementById("presencePhoolBtn").addEventListener("click", () => open
 document.getElementById("chatCollapseBtn").addEventListener("click", () => {
   markIncomingSeenAndPurge();
   chatOpen = false;
+  chatTemporaryOpen = false;
   document.getElementById("chatDrawer").classList.add("hidden");
   renderPresence();
 });
@@ -1022,12 +1131,13 @@ document.getElementById("addCustomNoteBtn").addEventListener("click", () => {
     dest: customNoteDest,
     byRole: currentUserRole,
     by: currentUserRole === "phool" ? "Phool" : "Bliss",
+    markedAt: Date.now(),
     at: new Date().toLocaleDateString()
   });
   titleEl.value = "";
   textEl.value = "";
   renderStagedNotes();
-  showToast("Note staged — tap Save Corner");
+  showToast("Note staged — archives 24h after Save Corner");
 });
 
 document.getElementById("milestoneBoxBtn").addEventListener("click", () => { milestoneExpanded = !milestoneExpanded; renderInsightTab(); });
@@ -1044,34 +1154,42 @@ document.getElementById("addNoteBtn").addEventListener("click", () => {
 });
 
 document.getElementById("saveProfileBtn").addEventListener("click", () => {
+  const now = Date.now();
   state.profiles = state.profiles || { bliss: {}, phool: {} };
+  state.cornerMarkedAt = state.cornerMarkedAt || { bliss: {}, phool: {} };
   state.ourCornerConfirmed = state.ourCornerConfirmed || { bliss: {}, phool: {} };
   state.customCornerNotes = Array.isArray(state.customCornerNotes) ? [...state.customCornerNotes] : [];
   state.cornerArchives = Array.isArray(state.cornerArchives) ? [...state.cornerArchives] : [];
 
   const nextObj = { ...(state.profiles[currentUserRole] || {}) };
+  const nextMarked = { ...(state.cornerMarkedAt[currentUserRole] || {}) };
   document.querySelectorAll("#accordions textarea[data-field]").forEach((ta) => {
     const k = ta.dataset.field;
+    const prevVal = String(nextObj[k] || "");
     nextObj[k] = ta.value;
+    if (ta.value.trim() && ta.value !== prevVal) {
+      nextMarked[k] = now;
+    }
     if (state.cornerPlacements?.[currentUserRole]?.[k] === "our") {
       state.ourCornerConfirmed[currentUserRole][k] = Boolean(ta.value.trim());
     }
   });
   state.profiles[currentUserRole] = nextObj;
+  state.cornerMarkedAt[currentUserRole] = nextMarked;
 
   if (stagedCornerNotes.length) {
-    state.customCornerNotes = [...stagedCornerNotes, ...state.customCornerNotes].slice(0, 40);
-    state.cornerArchives = [...stagedCornerNotes, ...state.cornerArchives].slice(0, 60);
+    const stamped = stagedCornerNotes.map((n) => ({ ...n, markedAt: now }));
+    state.customCornerNotes = [...stamped, ...state.customCornerNotes].slice(0, 60);
     stagedCornerNotes = [];
   }
 
-  saveState("Corner saved");
+  saveState("Corner saved — archives after 24h");
   renderProfile();
-  document.getElementById("saveStatus").textContent = "Saved to Realtime Database · archived below.";
+  document.getElementById("saveStatus").textContent = "Saved to Realtime Database · shifts to Previous Archives after 24h.";
 });
 
 async function cleanupListeners() {
-  clearInterval(heartbeatTimer); heartbeatTimer = null; clearInterval(cooldownTimer); cooldownTimer = null; clearInterval(insightTimer); insightTimer = null; clearTimeout(chatPurgeTimer); chatPurgeTimer = null;
+  clearInterval(heartbeatTimer); heartbeatTimer = null; clearInterval(cooldownTimer); cooldownTimer = null; clearInterval(insightTimer); insightTimer = null; clearInterval(archiveTimer); archiveTimer = null; clearTimeout(chatPurgeTimer); chatPurgeTimer = null;
   if (typeof unsubscribeDb === "function") { unsubscribeDb(); unsubscribeDb = null; }
   if (typeof unsubscribePresence === "function") { unsubscribePresence(); unsubscribePresence = null; }
   if (typeof unsubscribeChat === "function") { unsubscribeChat(); unsubscribeChat = null; }
@@ -1082,12 +1200,20 @@ async function cleanupListeners() {
 document.getElementById("signOutBtn").addEventListener("click", async () => {
   await cleanupListeners(); activeEmailKey = ""; lastDbErrorCode = "";
   if (authSignOut) await authSignOut().catch(() => {});
-  presence = { bliss: { online: false, at: 0 }, phool: { online: false, at: 0 } }; chatOpen = false; chatMessages = [];
+  presence = { bliss: { online: false, at: 0 }, phool: { online: false, at: 0 } }; chatOpen = false; chatTemporaryOpen = false; chatMessages = [];
   ["mainView", "bottomNav", "signOutBtn", "rattleBtn", "rattleCooldownLabel", "presenceBar", "chatDrawer"].forEach((id) => document.getElementById(id).classList.add("hidden"));
   document.getElementById("authView").classList.remove("hidden");
   document.getElementById("modeBadge").textContent = "28.6"; document.getElementById("roleSubtitle").textContent = "Bliss & Phool";
-  setSyncBanner(""); setAuthStatus(""); showToast("Signed out");
+  setSyncBanner(""); setAuthStatus("Signed out."); showToast("Signed out");
 });
+
+function formatAuthError(err) {
+  const code = err?.code || "auth-failed";
+  if (code === "auth/unauthorized-domain") return "Domain not authorized in Firebase Auth settings.";
+  if (code === "auth/network-request-failed") return "Network error during sign-in. Check connection/VPN.";
+  if (code === "auth/web-storage-unsupported") return "Browser/WebView blocked local storage for login.";
+  return `Sign-in error: ${code}`;
+}
 
 async function initAuthAndSync() {
   const { initializeApp } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js");
@@ -1096,27 +1222,56 @@ async function initAuthAndSync() {
 
   const app = initializeApp(FIREBASE_CONFIG);
   const auth = getAuth(app);
-  await setPersistence(auth, browserLocalPersistence).catch(() => {});
+  await setPersistence(auth, browserLocalPersistence).catch((err) => {
+    setAuthStatus(formatAuthError(err));
+  });
   const db = getDatabase(app);
-  const provider = new GoogleAuthProvider(); provider.setCustomParameters({ prompt: "select_account" });
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
 
   dbInstance = db; fbSet = set; fbRemove = remove; fbOnDisconnect = onDisconnect; authSignOut = () => signOut(auth);
-  getRedirectResult(auth).catch((err) => { if (err?.code) setAuthStatus(`Sign-in error: ${err.code}`); });
 
-  document.getElementById("googleSignInBtn").addEventListener("click", async () => {
+  getRedirectResult(auth).catch((err) => {
+    if (err?.code) setAuthStatus(formatAuthError(err));
+  });
+
+  const signInBtn = document.getElementById("googleSignInBtn");
+  signInBtn.addEventListener("click", async () => {
+    signInBtn.disabled = true;
     setAuthStatus("Opening Google Sign-In...");
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
-    try { await signInWithPopup(auth, provider); }
-    catch (popupErr) { try { await signInWithRedirect(auth, provider); } catch (redirErr) { setAuthStatus(`Sign-in error: ${redirErr?.code || popupErr?.code || "auth-failed"}`); } }
+    try {
+      await signInWithPopup(auth, provider);
+    } catch (popupErr) {
+      const code = popupErr?.code || "";
+      if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+        setAuthStatus("Sign-in cancelled. Tap Continue with Google to try again.");
+      } else {
+        setAuthStatus("Switching to redirect sign-in...");
+        try {
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (redirErr) {
+          setAuthStatus(formatAuthError(redirErr || popupErr));
+        }
+      }
+    } finally {
+      signInBtn.disabled = false;
+    }
   });
 
   onAuthStateChanged(auth, async (user) => {
-    if (!user) return;
+    if (!user) {
+      signInBtn.disabled = false;
+      return;
+    }
     const email = (user.email || "").trim().toLowerCase();
     if (!ALLOWED_EMAILS.includes(email)) {
       setAuthStatus(`Not allowed: ${email || "unknown account"}`);
+      signInBtn.disabled = false;
       return;
     }
+    await user.getIdToken(false).catch(() => {});
     activeEmailKey = email;
     const cached = readLocalCache(email); if (cached) state = cached;
     const role = email === PARTNER_EMAIL ? "phool" : "bliss";
@@ -1134,7 +1289,9 @@ async function initAuthAndSync() {
 
     unsubscribeDb = onValue(dbRef, (snap) => {
       if (snap.exists()) {
-        state = normalizeState(snap.val()); lastDbErrorCode = ""; setSyncBanner(""); writeLocalCache();
+        state = normalizeState(snap.val()); lastDbErrorCode = ""; setSyncBanner("");
+        promoteExpiredArchives(false);
+        writeLocalCache();
         checkIncomingRattle(); renderRattleCooldown(); renderCycleTab(); renderInsightTab(); renderProfile();
       }
     }, (err) => { lastDbErrorCode = err?.code || "permission-denied"; setSyncBanner(`Read error (${lastDbErrorCode}). Verify Realtime Database Rules for ${email}.`); renderPresence(); });
