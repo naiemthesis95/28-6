@@ -1,12 +1,10 @@
 name: Android APK
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-
-permissions:
-  contents: read
+  push:
+    branches:
+      - main
 
 jobs:
   build-apk:
@@ -16,199 +14,80 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: Set up Java
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: '17'
 
-      - name: Stage web assets into www
-        run: |
-          rm -rf www
-          mkdir -p www
-          cp index.html styles.css app.js www/
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-          LOGO_SRC=""
-          for candidate in "logo.png" "assets/logo.png" "public/logo.png" "img/logo.png"; do
-            if [ -f "$candidate" ]; then
-              LOGO_SRC="$candidate"
-              break
-            fi
-          done
-
-          if [ -z "$LOGO_SRC" ]; then
-            echo "ERROR: logo.png not found in repo"
-            exit 1
-          fi
-
-          cp "$LOGO_SRC" www/logo.png
-          ls -la www
-
-      - name: Install Capacitor & native auth plugin
-        run: |
-          if [ ! -f package.json ]; then
-            npm init -y >/dev/null 2>&1
-          fi
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/browser@6 @capacitor/app@6 @capacitor-firebase/authentication@6
-          if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            npx cap init "28.6" "com.naiem.corner286" --web-dir www
-          fi
-          if [ ! -d android ]; then
-            npx cap add android
-          fi
-
-      - name: Configure Capacitor native auth
-        run: |
-          cat <<'EOF' > capacitor.config.json
-          {
-            "appId": "com.naiem.corner286",
-            "appName": "28.6",
-            "webDir": "www",
-            "plugins": {
-              "FirebaseAuthentication": {
-                "skipNativeAuth": false,
-                "providers": ["google.com"]
-              }
-            }
-          }
-          EOF
-
-      - name: Write google-services.json from secret
+      - name: Inject google-services.json
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Missing GOOGLE_SERVICES_JSON secret"
+            exit 1
+          fi
           mkdir -p android/app
-          python3 - <<'PY'
-          import base64, json, os, re
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
 
-          raw_json = (os.environ.get("GOOGLE_SERVICES_JSON") or "").strip()
-          raw_b64 = (os.environ.get("GOOGLE_SERVICES_JSON_B64") or "").strip()
-
-          if raw_json:
-              decoder = json.JSONDecoder()
-              data, end_idx = decoder.raw_decode(raw_json)
-              if raw_json[end_idx:].strip():
-                  raise ValueError("Unexpected trailing characters in GOOGLE_SERVICES_JSON")
-              source = "GOOGLE_SERVICES_JSON"
-          elif raw_b64:
-              cleaned = re.sub(r"\s+", "", raw_b64)
-              decoded = base64.b64decode(cleaned, validate=True).decode("utf-8").strip()
-              decoder = json.JSONDecoder()
-              data, end_idx = decoder.raw_decode(decoded)
-              if decoded[end_idx:].strip():
-                  raise ValueError("Unexpected trailing characters in decoded GOOGLE_SERVICES_JSON_B64")
-              source = "GOOGLE_SERVICES_JSON_B64"
-          else:
-              raise RuntimeError("Missing both GOOGLE_SERVICES_JSON and GOOGLE_SERVICES_JSON_B64 secrets.")
-
-          with open("android/app/google-services.json", "w", encoding="utf-8") as f:
-              json.dump(data, f, indent=2)
-          print(f"Wrote android/app/google-services.json from {source}")
-          PY
-          ls -la android/app/google-services.json
-
-      - name: Patch AndroidManifest & sync Capacitor project
+      - name: Decode signing keystore & bump versionCode
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUM: ${{ github.run_number }}
         run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "Missing ANDROID_KEYSTORE_B64 secret"
+            exit 1
+          fi
+          mkdir -p android/app
+          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > android/app/corner286.jks
+
           python3 - <<'PY'
           from pathlib import Path
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
-          text = manifest.read_text(encoding="utf-8")
-          intent_filter = """
-            <intent-filter>
-              <action android:name="android.intent.action.VIEW" />
-              <category android:name="android.intent.category.DEFAULT" />
-              <category android:name="android.intent.BROWSABLE" />
-              <data android:scheme="com.naiem.corner286" android:host="auth" />
-            </intent-filter>
-          </activity>"""
-          if "com.naiem.corner286" not in text and "</activity>" in text:
-              manifest.write_text(text.replace("</activity>", intent_filter, 1), encoding="utf-8")
-          PY
-          npx cap sync android
+          import os, re
 
-      - name: Sync logo.png into Android launcher mipmaps
-        run: |
-          python3 -m pip install --quiet --upgrade pip
-          python3 -m pip install --quiet pillow
-          python3 - <<'PY'
-          from pathlib import Path
-          from PIL import Image, ImageOps
+          gradle = Path("android/app/build.gradle")
+          text = gradle.read_text(encoding="utf-8")
+          run_num = os.environ["RUN_NUM"]
 
-          src_path = Path("www/logo.png")
-          res_root = Path("android/app/src/main/res")
-          if not src_path.exists() or not res_root.exists():
-              raise SystemExit(0)
+          text = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", text, count=1)
 
-          base = Image.open(src_path).convert("RGBA")
+          signing_block = """
+              signingConfigs {
+                  custom {
+                      storeFile file('corner286.jks')
+                      storePassword System.getenv('STORE_PASS') ?: ''
+                      keyAlias System.getenv('KEY_ALIAS') ?: ''
+                      keyPassword System.getenv('KEY_PASS') ?: ''
+                  }
+              }
+          """
+          if "signingConfigs {" not in text and "buildTypes {" in text:
+              text = text.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
 
-          for mipmap in sorted(res_root.glob("mipmap-*")):
-              for name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
-                  dst = mipmap / name
-                  if not dst.exists():
-                      continue
-                  with Image.open(dst) as existing:
-                      size = existing.size
+          if "signingConfig signingConfigs.custom" not in text:
+              text = re.sub(
+                  r"(buildTypes\s*\{[\s\S]*?debug\s*\{)",
+                  r"\1\n            signingConfig signingConfigs.custom",
+                  text,
+                  count=1,
+              )
 
-                  scale = 0.62 if "foreground" in name else 0.76
-                  inner = max(1, int(size[0] * scale))
-                  fitted = ImageOps.contain(base, (inner, inner), Image.Resampling.LANCZOS)
-
-                  canvas = Image.new(
-                      "RGBA",
-                      size,
-                      (255, 255, 255, 255) if "foreground" not in name else (0, 0, 0, 0),
-                  )
-                  ox = (size[0] - fitted.width) // 2
-                  oy = (size[1] - fitted.height) // 2
-                  canvas.paste(fitted, (ox, oy), fitted)
-                  canvas.save(dst, "PNG")
+          gradle.write_text(text, encoding="utf-8")
           PY
 
-      - name: Verify logo inside Android assets
-        run: ls -la android/app/src/main/assets/public/logo.png
-
-      - name: Build debug APK
+      - name: Build Debug APK
         working-directory: android
         run: |
-          grep -q "^rgcfaIncludeGoogle=" gradle.properties 2>/dev/null || echo "rgcfaIncludeGoogle=true" >> gradle.properties
           chmod +x gradlew
-          ./gradlew assembleDebug
-
-      - name: Extract SHA-1 and SHA-256 fingerprints
-        run: |
-          {
-            echo "=== debug.keystore ==="
-            KEYSTORE="$HOME/.android/debug.keystore"
-            if [ -f "$KEYSTORE" ]; then
-              keytool -list -v -keystore "$KEYSTORE" -alias androiddebugkey -storepass android -keypass android
-            else
-              echo "debug.keystore not found at $KEYSTORE"
-            fi
-
-            echo "=== app-debug.apk cert ==="
-            APK="android/app/build/outputs/apk/debug/app-debug.apk"
-            if [ -f "$APK" ]; then
-              keytool -printcert -jarfile "$APK" || true
-            else
-              echo "app-debug.apk not found"
-            fi
-
-            echo "=== signingReport ==="
-            (cd android && ./gradlew signingReport --console=plain) || true
-          } | tee android/sha-fingerprints.txt
-          grep -E "SHA1:|SHA256:|SHA-1|SHA-256" android/sha-fingerprints.txt || true
-
-      - name: Upload SHA fingerprints artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: sha-fingerprints
-          path: android/sha-fingerprints.txt
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
