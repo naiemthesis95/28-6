@@ -196,6 +196,11 @@ jobs:
           grep -rn "default_web_client_id\|google_app_id" android/app/build/generated/ || true
           unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -iE "google-services|capacitor\.plugins|classes\.dex" || true
 
+      - name: Check plugin Gradle & merged manifest
+        run: |
+          cat node_modules/@capacitor-firebase/authentication/android/build.gradle || true
+          grep -nE "activity|<intent-filter|exported|launchMode" android/app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml || true
+
       - name: Extract SHA-1 and SHA-256 fingerprints
         run: |
           {
