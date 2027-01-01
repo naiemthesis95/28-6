@@ -55,8 +55,6 @@ jobs:
             npm init -y >/dev/null 2>&1
           fi
           npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/browser@6 @capacitor/app@6 @capacitor-firebase/authentication@6
-          node -e "const p = require('./node_modules/@capacitor-firebase/authentication/package.json'); console.log(p.name, p.version, JSON.stringify(p.capacitor, null, 2));"
-          ls -la node_modules/@capacitor-firebase/authentication/android || true
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
             npx cap init "28.6" "com.naiem.corner286" --web-dir www
           fi
@@ -134,15 +132,6 @@ jobs:
           PY
           npx cap sync android
 
-      - name: Check Android Gradle plugin wiring
-        run: |
-          grep -nE "capacitor-cordova-android-plugins|google-services|firebase-auth|com\.google\.gms" android/app/build.gradle android/build.gradle || true
-          cat android/app/src/main/assets/capacitor.plugins.json || true
-
-      - name: Check MainActivity & Firebase resources
-        run: |
-          cat android/app/src/main/java/com/naiem/corner286/MainActivity.java || true
-
       - name: Sync logo.png into Android launcher mipmaps
         run: |
           python3 -m pip install --quiet --upgrade pip
@@ -187,19 +176,9 @@ jobs:
       - name: Build debug APK
         working-directory: android
         run: |
+          grep -q "^rgcfaIncludeGoogle=" gradle.properties 2>/dev/null || echo "rgcfaIncludeGoogle=true" >> gradle.properties
           chmod +x gradlew
           ./gradlew assembleDebug
-
-      - name: Verify Firebase resources & APK contents
-        run: |
-          find android/app/build/generated -iname "*values*" -o -iname "*google*" | head -n 40 || true
-          grep -rn "default_web_client_id\|google_app_id" android/app/build/generated/ || true
-          unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -iE "google-services|capacitor\.plugins|classes\.dex" || true
-
-      - name: Check plugin Gradle & merged manifest
-        run: |
-          cat node_modules/@capacitor-firebase/authentication/android/build.gradle || true
-          grep -nE "activity|<intent-filter|exported|launchMode" android/app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml || true
 
       - name: Extract SHA-1 and SHA-256 fingerprints
         run: |
