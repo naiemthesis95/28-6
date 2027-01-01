@@ -22,13 +22,19 @@ const CARE_SIGNALS = [
 ];
 
 const MET_DATE = new Date("2024-06-28T00:00:00");
+const MILESTONES = [
+  { label: "Bliss's birthday", month: 9, day: 20 },
+  { label: "Phool's birthday", month: 4, day: 10 }
+];
 
 let currentUserRole = "bliss"; // "bliss" | "phool"
 let currentCorner = "bliss";   // "bliss" | "phool" | "shared"
+let activeEmailKey = "";
 let dbRef = null;
 let fbSet = null;
 let authSignOut = null;
 let unsubscribeDb = null;
+let toastTimer = null;
 
 let state = {
   cycleStart: new Date().toISOString().slice(0, 10),
@@ -37,7 +43,7 @@ let state = {
   nextMeet: "",
   lastSignal: null,
   notes: [
-    { id: "1", tag: "Day 1", by: "Shared", text: "Warm tea, zero rush, I'm right here.", at: "Pinned" }
+    { id: "1", tag: "Day 1", by: "Shared", text: "Warm tea, zero rush, I'm right here.", at: "Pinned", pinned: true }
   ],
   profiles: {
     bliss: { sizes: "", orders: "", comfort: "", trivia: "" },
@@ -75,17 +81,60 @@ document.querySelectorAll("img[data-logo]").forEach((img) => {
   });
 });
 
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 2000);
+}
+
 function setAuthStatus(msg) {
   const el = document.getElementById("authStatus");
   if (el) el.textContent = msg;
 }
 
-function saveState() {
-  if (dbRef && fbSet) {
-    fbSet(dbRef, state).catch((err) => {
-      const saveEl = document.getElementById("saveStatus");
-      if (saveEl) saveEl.textContent = `Sync error: ${err?.code || "permission-denied"}`;
+function cacheKey(email) {
+  return `28_6_cache_${email}`;
+}
+
+function writeLocalCache() {
+  if (!activeEmailKey) return;
+  try {
+    localStorage.setItem(cacheKey(activeEmailKey), JSON.stringify(state));
+  } catch {}
+}
+
+function readLocalCache(email) {
+  try {
+    const raw = localStorage.getItem(cacheKey(email));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearLocalCaches() {
+  try {
+    Object.keys(localStorage).forEach((k) => {
+      if (k.startsWith("28_6_cache_")) localStorage.removeItem(k);
     });
+  } catch {}
+}
+
+function saveState(toastMsg = "Saved") {
+  writeLocalCache();
+  if (dbRef && fbSet) {
+    fbSet(dbRef, state)
+      .then(() => showToast(toastMsg))
+      .catch((err) => {
+        const saveEl = document.getElementById("saveStatus");
+        if (saveEl) saveEl.textContent = `Sync error: ${err?.code || "permission-denied"}`;
+        showToast("Saved locally (check sync)");
+      });
+  } else {
+    showToast(toastMsg);
   }
 }
 
@@ -97,6 +146,28 @@ function getCycleDay() {
   return ((diff % len) + len) % len + 1;
 }
 
+function getNextMilestoneText() {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const candidates = [];
+
+  // Next 28th monthly check-in
+  let monthCheck = new Date(today.getFullYear(), today.getMonth(), 28);
+  if (monthCheck < today) monthCheck = new Date(today.getFullYear(), today.getMonth() + 1, 28);
+  candidates.push({ label: "Monthly 28th check-in", date: monthCheck });
+
+  MILESTONES.forEach((m) => {
+    let d = new Date(today.getFullYear(), m.month, m.day);
+    if (d < today) d = new Date(today.getFullYear() + 1, m.month, m.day);
+    candidates.push({ label: m.label, date: d });
+  });
+
+  candidates.sort((a, b) => a.date - b.date);
+  const next = candidates[0];
+  const days = Math.round((next.date - today) / 86400000);
+  return days === 0 ? `Today: ${next.label}` : `Next milestone: ${next.label} in ${days}d`;
+}
+
 function renderOrbit() {
   const day = getCycleDay();
   const len = state.cycleLength || 28;
@@ -106,6 +177,7 @@ function renderOrbit() {
 
   const daysTogether = Math.max(0, Math.floor((Date.now() - MET_DATE.getTime()) / 86400000));
   document.getElementById("togetherVal").textContent = `${daysTogether} days`;
+  document.getElementById("milestoneBanner").textContent = getNextMilestoneText();
 
   const deg = ((day - 1) / len) * 360;
   document.getElementById("orbitLogo").style.transform = `rotate(${deg.toFixed(1)}deg)`;
@@ -146,6 +218,15 @@ function renderOrbit() {
   }
 }
 
+function sendSignal(label) {
+  const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const who = currentUserRole === "phool" ? "Phool" : "Bliss";
+  state.lastSignal = { label, time: now, by: who };
+  saveState("Signal sent");
+  renderSignals();
+  renderOrbit();
+}
+
 function renderSignals() {
   const box = document.getElementById("signalsBox");
   box.innerHTML = "";
@@ -154,28 +235,70 @@ function renderSignals() {
     btn.type = "button";
     btn.className = "signal-btn" + (state.lastSignal?.label === label ? " active" : "");
     btn.textContent = label;
-    btn.addEventListener("click", () => {
-      const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      state.lastSignal = { label, time: now, by: currentUserRole === "phool" ? "Phool" : "Bliss" };
-      saveState();
-      renderSignals();
-      renderOrbit();
-    });
+    btn.addEventListener("click", () => sendSignal(label));
     box.appendChild(btn);
   });
+
+  const customBtn = document.createElement("button");
+  customBtn.type = "button";
+  customBtn.className = "signal-btn";
+  customBtn.textContent = "Custom...";
+  customBtn.addEventListener("click", () => {
+    const row = document.getElementById("customSignalRow");
+    row.classList.toggle("hidden");
+    if (!row.classList.contains("hidden")) {
+      document.getElementById("customSignalInput").focus();
+    }
+  });
+  box.appendChild(customBtn);
+}
+
+function sortedNotes() {
+  const list = Array.isArray(state.notes) ? [...state.notes] : [];
+  return list.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
 }
 
 function renderNotes() {
   const list = document.getElementById("notesList");
+  const countEl = document.getElementById("notesCount");
+  const notes = sortedNotes();
+  countEl.textContent = `${notes.length} ${notes.length === 1 ? "note" : "notes"}`;
   list.innerHTML = "";
-  (state.notes || []).forEach((n) => {
+
+  if (!notes.length) {
+    list.innerHTML = `<div class="empty-state">Nothing pinned or saved yet—leave a quiet note for hard days.</div>`;
+    return;
+  }
+
+  notes.forEach((n) => {
     const item = document.createElement("div");
-    item.className = "note-item";
+    item.className = "note-item" + (n.pinned ? " pinned" : "");
     const who = n.by ? `${n.by} · ` : "";
+    const pinPrefix = n.pinned ? "Pinned · " : "";
+
     item.innerHTML = `
       <div>${escapeHtml(n.text)}</div>
-      <div class="note-meta">${escapeHtml(who + n.tag)} · ${escapeHtml(n.at || "")}</div>
+      <div class="note-footer">
+        <div class="note-meta">${escapeHtml(pinPrefix + who + n.tag)} · ${escapeHtml(n.at || "")}</div>
+        <div class="note-actions">
+          <button type="button" class="mini-btn ${n.pinned ? "active" : ""}" data-pin="${escapeHtml(n.id)}">${n.pinned ? "Unpin" : "Pin"}</button>
+          <button type="button" class="mini-btn" data-del="${escapeHtml(n.id)}">Delete</button>
+        </div>
+      </div>
     `;
+
+    item.querySelector("[data-pin]")?.addEventListener("click", () => {
+      state.notes = (state.notes || []).map((x) => (x.id === n.id ? { ...x, pinned: !x.pinned } : x));
+      saveState(n.pinned ? "Unpinned" : "Pinned");
+      renderNotes();
+    });
+
+    item.querySelector("[data-del]")?.addEventListener("click", () => {
+      state.notes = (state.notes || []).filter((x) => x.id !== n.id);
+      saveState("Note deleted");
+      renderNotes();
+    });
+
     list.appendChild(item);
   });
 }
@@ -253,18 +376,27 @@ document.querySelectorAll("#profileSeg button").forEach((btn) => {
   });
 });
 
+document.getElementById("sendCustomSignalBtn").addEventListener("click", () => {
+  const input = document.getElementById("customSignalInput");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  document.getElementById("customSignalRow").classList.add("hidden");
+  sendSignal(text);
+});
+
 document.getElementById("saveCycleBtn").addEventListener("click", () => {
   const val = document.getElementById("cycleStartInput").value;
   if (val) {
     state.cycleStart = val;
-    saveState();
+    saveState("Day 1 updated");
     renderOrbit();
   }
 });
 
 document.getElementById("saveMeetBtn").addEventListener("click", () => {
   state.nextMeet = document.getElementById("nextMeetInput").value;
-  saveState();
+  saveState("Date saved");
   renderOrbit();
 });
 
@@ -279,10 +411,11 @@ document.getElementById("addNoteBtn").addEventListener("click", () => {
     tag,
     by: currentUserRole === "phool" ? "Phool" : "Bliss",
     text,
-    at: new Date().toLocaleDateString()
+    at: new Date().toLocaleDateString(),
+    pinned: false
   });
   input.value = "";
-  saveState();
+  saveState("Note sent");
   renderNotes();
 });
 
@@ -294,7 +427,7 @@ document.getElementById("saveProfileBtn").addEventListener("click", () => {
     comfort: document.getElementById("field_comfort").value,
     trivia: document.getElementById("field_trivia").value
   };
-  saveState();
+  saveState("Corner saved");
   document.getElementById("saveStatus").textContent = "Saved to Realtime Database.";
 });
 
@@ -304,6 +437,8 @@ document.getElementById("signOutBtn").addEventListener("click", async () => {
     unsubscribeDb = null;
   }
   dbRef = null;
+  activeEmailKey = "";
+  clearLocalCaches();
   if (authSignOut) {
     await authSignOut().catch(() => {});
   }
@@ -314,6 +449,7 @@ document.getElementById("signOutBtn").addEventListener("click", async () => {
   document.getElementById("modeBadge").textContent = "Private";
   document.getElementById("roleSubtitle").textContent = "Bliss & Phool";
   setAuthStatus("");
+  showToast("Signed out");
 });
 
 async function initAuthAndSync() {
@@ -359,9 +495,21 @@ async function initAuthAndSync() {
     const email = (user.email || "").trim().toLowerCase();
     if (!user.emailVerified || !ALLOWED_EMAILS.includes(email)) {
       dbRef = null;
+      activeEmailKey = "";
+      clearLocalCaches();
       await signOut(auth).catch(() => {});
       setAuthStatus(`Not allowed: ${email || "unknown account"}`);
       return;
+    }
+
+    activeEmailKey = email;
+    const cached = readLocalCache(email);
+    if (cached) {
+      state = {
+        ...state,
+        ...cached,
+        profiles: { ...state.profiles, ...(cached.profiles || {}) }
+      };
     }
 
     const role = email === PARTNER_EMAIL ? "phool" : "bliss";
@@ -381,6 +529,7 @@ async function initAuthAndSync() {
               ...(remote.profiles || {})
             }
           };
+          writeLocalCache();
           renderOrbit();
           renderSignals();
           renderNotes();

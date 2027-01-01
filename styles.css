@@ -31,10 +31,26 @@ body {
   width: 100%;
   max-width: 460px;
   min-height: 100dvh;
-  padding: 20px 18px 104px;
+  padding: calc(20px + env(safe-area-inset-top)) 18px calc(108px + env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.toast {
+  position: fixed;
+  top: calc(16px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  background: var(--ink);
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 550;
+  padding: 9px 15px;
+  border-radius: 999px;
+  box-shadow: 0 10px 24px rgba(22, 22, 22, 0.16);
+  pointer-events: none;
 }
 
 .main-stack,
@@ -220,7 +236,8 @@ body {
   max-width: 32ch;
 }
 
-.corner-banner {
+.corner-banner,
+.milestone-line {
   font-size: 12.5px;
   color: #8F1D48;
   background: var(--pink-soft);
@@ -291,6 +308,11 @@ body {
   border-radius: 999px;
   font-size: 13px;
   cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.signal-btn:active {
+  transform: scale(0.97);
 }
 
 .signal-btn.active {
@@ -339,14 +361,57 @@ textarea {
   line-height: 1.45;
 }
 
+.note-item.pinned {
+  background: var(--surface-2);
+  border-radius: 14px;
+  padding: 13px 12px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 123, 172, 0.35);
+}
+
 .note-item:last-child {
   border-bottom: none;
+}
+
+.note-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
 }
 
 .note-meta {
   font-size: 11.5px;
   color: var(--muted);
-  margin-top: 5px;
+}
+
+.note-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.mini-btn {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mini-btn.active {
+  color: #8F1D48;
+  background: var(--pink-soft);
+  border-color: rgba(255, 123, 172, 0.45);
+}
+
+.empty-state {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
 }
 
 .seg {
@@ -401,12 +466,12 @@ summary::-webkit-details-marker {
 
 .nav {
   position: fixed;
-  bottom: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   width: calc(100% - 36px);
   max-width: 424px;
-  background: rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.92);
   backdrop-filter: blur(16px);
   border: 1px solid var(--line);
   border-radius: 24px;
