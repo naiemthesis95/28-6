@@ -74,6 +74,9 @@ jobs:
           printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
           printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > android/app/corner286.jks
 
+          # Verify the decoded keystore is actually readable before building
+          keytool -list -keystore android/app/corner286.jks -storepass "$STORE_PASS" | head -n 12
+
           python3 - <<'PY'
           from pathlib import Path
           import json, os, re
@@ -94,9 +97,9 @@ jobs:
           version_code = 1000 + (run_num * 10) + max(0, run_attempt - 1)
           version_name = f"1.0.{run_num}" if run_attempt == 1 else f"1.0.{run_num}.{run_attempt}"
 
-          store_pass = os.environ["STORE_PASS"].replace("'", "\\'")
-          key_alias = os.environ["KEY_ALIAS"].replace("'", "\\'")
-          key_pass = os.environ["KEY_PASS"].replace("'", "\\'")
+          store_pass = os.environ["STORE_PASS"].replace("\\", "\\\\").replace("'", "\\'")
+          key_alias = os.environ["KEY_ALIAS"].replace("\\", "\\\\").replace("'", "\\'")
+          key_pass = os.environ["KEY_PASS"].replace("\\", "\\\\").replace("'", "\\'")
 
           root_gradle = Path("android/build.gradle")
           if root_gradle.exists():
@@ -124,26 +127,6 @@ jobs:
           else:
               text = re.sub(r"(defaultConfig\s*\{)", rf'\1\n        versionName "{version_name}"', text, count=1)
 
-          signing_block = f"""
-              signingConfigs {{
-                  custom {{
-                      storeFile file('corner286.jks')
-                      storePassword '{store_pass}'
-                      keyAlias '{key_alias}'
-                      keyPassword '{key_pass}'
-                  }}
-              }}
-          """
-          if "signingConfigs {" not in text and "buildTypes {" in text:
-              text = text.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
-          if "signingConfig signingConfigs.custom" not in text:
-              text = re.sub(
-                  r"(buildTypes\s*\{[\s\S]*?debug\s*\{)",
-                  r"\1\n            signingConfig signingConfigs.custom",
-                  text,
-                  count=1,
-              )
-
           if "com.google.android.gms:play-services-auth" not in text:
               if re.search(r"dependencies\s*\{", text):
                   text = re.sub(
@@ -158,8 +141,27 @@ jobs:
           if "com.google.gms.google-services" not in text:
               text = text.rstrip() + "\napply plugin: 'com.google.gms.google-services'\n"
 
+          # Force custom signingConfig on debug (and release if present) after all plugins apply
+          force_signing = f"""
+          android {{
+              signingConfigs {{
+                  custom {{
+                      storeFile file('corner286.jks')
+                      storePassword '{store_pass}'
+                      keyAlias '{key_alias}'
+                      keyPassword '{key_pass}'
+                  }}
+              }}
+              buildTypes {{
+                  debug {{
+                      signingConfig signingConfigs.custom
+                  }}
+              }}
+          }}
+          """
+          text = text.rstrip() + "\n" + force_signing
           gradle.write_text(text, encoding="utf-8")
-          print(f"Set versionCode={version_code}, versionName={version_name}")
+          print(f"Set versionCode={version_code}, versionName={version_name} and forced custom debug signingConfig")
           PY
 
       - name: Sync Capacitor plugins after Firebase config
@@ -284,10 +286,13 @@ jobs:
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
           BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
           echo "APK=$APK | BUILD_TOOLS=$BUILD_TOOLS"
-          if [ -n "$BUILD_TOOLS" ]; then
-            "$BUILD_TOOLS" verify --print-certs "$APK" | grep -iE "signer|digest|sha" || true
-          fi
+          OUT="$("$BUILD_TOOLS" verify --print-certs "$APK")"
+          echo "$OUT" | grep -iE "signer|digest|sha" || true
           keytool -printcert -jarfile "$APK" 2>/dev/null | grep -iE "sha1:|sha256:|owner:" || true
+          if echo "$OUT" | grep -q "CN=Android Debug"; then
+            echo "ERROR: APK is still signed with the default Android Debug keystore!"
+            exit 1
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
