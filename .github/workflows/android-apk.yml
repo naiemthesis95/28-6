@@ -98,7 +98,6 @@ jobs:
           key_alias = os.environ["KEY_ALIAS"].replace("'", "\\'")
           key_pass = os.environ["KEY_PASS"].replace("'", "\\'")
 
-          # Ensure google-services classpath exists in root android/build.gradle
           root_gradle = Path("android/build.gradle")
           if root_gradle.exists():
               rtext = root_gradle.read_text(encoding="utf-8")
@@ -144,6 +143,18 @@ jobs:
                   text,
                   count=1,
               )
+
+          if "com.google.android.gms:play-services-auth" not in text:
+              if re.search(r"dependencies\s*\{", text):
+                  text = re.sub(
+                      r"(dependencies\s*\{)",
+                      r"\1\n    implementation 'com.google.android.gms:play-services-auth:21.2.0'",
+                      text,
+                      count=1,
+                  )
+              else:
+                  text = text.rstrip() + "\ndependencies {\n    implementation 'com.google.android.gms:play-services-auth:21.2.0'\n}\n"
+
           if "com.google.gms.google-services" not in text:
               text = text.rstrip() + "\napply plugin: 'com.google.gms.google-services'\n"
 
@@ -267,6 +278,14 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace 2>&1 | tee build.log
           grep -i "google" build.log || true
+
+      - name: Verify APK signing cert
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -n "$BUILD_TOOLS" ]; then
+            "$BUILD_TOOLS" verify --print-certs "$APK" | grep -E "Signer #1 certificate (SHA-256|SHA-1) digest:" || true
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
