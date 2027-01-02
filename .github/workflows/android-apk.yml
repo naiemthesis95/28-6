@@ -35,7 +35,7 @@ jobs:
           if [ ! -f package.json ]; then
             npm init -y
           fi
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor-firebase/authentication
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor-firebase/authentication@6
           cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.naiem.corner286",
@@ -56,13 +56,11 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import shutil
           import xml.etree.ElementTree as ET
           from PIL import Image, ImageOps
 
           res_root = Path("android/app/src/main/res")
 
-          # 1. Update app name in strings.xml
           strings_xml = res_root / "values/strings.xml"
           if strings_xml.exists():
               tree = ET.parse(strings_xml)
@@ -73,7 +71,6 @@ jobs:
               tree.write(strings_xml, encoding="utf-8", xml_declaration=True)
               print("Updated strings.xml -> 28.6")
 
-          # 2. Resize & pad launcher icon (handles .png and .webp)
           candidates = [
               "icon.png", "logo.png", "favicon.png", "apple-touch-icon.png",
               "www/icon.png", "www/logo.png", "www/favicon.png", "www/apple-touch-icon.png",
@@ -93,7 +90,6 @@ jobs:
                   out_dir = res_root / folder
                   if not out_dir.exists():
                       continue
-                  # Remove conflicting extensions first
                   for old in out_dir.glob("ic_launcher*.*"):
                       if old.suffix in (".png", ".webp"):
                           old.unlink()
@@ -111,7 +107,6 @@ jobs:
           else:
               print("WARNING: No icon file found in repo.")
 
-          # 3. Patch MainActivity.java for Android back gesture
           main_act = Path("android/app/src/main/java/com/naiem/corner286/MainActivity.java")
           main_act.parent.mkdir(parents=True, exist_ok=True)
           main_act.write_text("""package com.naiem.corner286;
