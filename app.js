@@ -1230,11 +1230,20 @@ function isNativeCapacitor() {
 }
 
 function getCapacitorPlugins() {
-  const plugins = window.Capacitor?.Plugins || {};
+  const cap = window.Capacitor || {};
+  const plugins = cap.Plugins || {};
+  const globalPlugins = window.CapacitorPlugins || {};
+  const fbAuth =
+    plugins.FirebaseAuthentication ||
+    globalPlugins.FirebaseAuthentication ||
+    (typeof cap.registerPlugin === "function"
+      ? (window.__cornerFbAuthPlugin ||= cap.registerPlugin("FirebaseAuthentication"))
+      : null);
+
   return {
-    Browser: plugins.Browser || null,
-    App: plugins.App || null,
-    FirebaseAuthentication: plugins.FirebaseAuthentication || null
+    Browser: plugins.Browser || globalPlugins.Browser || null,
+    App: plugins.App || globalPlugins.App || null,
+    FirebaseAuthentication: fbAuth
   };
 }
 
@@ -1311,7 +1320,7 @@ async function initAuthAndSync() {
       await setPersistence(auth, browserLocalPersistence).catch(() => {});
 
       if (isNativeCapacitor()) {
-        const { FirebaseAuthentication, Browser } = getCapacitorPlugins();
+        const { FirebaseAuthentication } = getCapacitorPlugins();
         if (FirebaseAuthentication?.signInWithGoogle) {
           setAuthStatus("Opening native Google Sign-In...");
           try {
@@ -1319,7 +1328,11 @@ async function initAuthAndSync() {
               clientId: WEB_CLIENT_ID,
               skipNativeAuth: false
             });
-            const idToken = nativeResult?.credential?.idToken || nativeResult?.idToken || "";
+            const idToken =
+              nativeResult?.credential?.idToken ||
+              nativeResult?.user?.credential?.idToken ||
+              nativeResult?.idToken ||
+              "";
             if (idToken) {
               setAuthStatus("Completing Firebase session...");
               const cred = GoogleAuthProvider.credential(idToken);
@@ -1338,19 +1351,9 @@ async function initAuthAndSync() {
           return;
         }
 
-        const githubAuthUrl = getPagesAuthUrl();
-        setAuthStatus("Opening browser for Google Sign-In...");
-        try {
-          if (Browser?.open) {
-            await Browser.open({ url: githubAuthUrl });
-          } else {
-            window.open(githubAuthUrl, "_blank", "noopener,noreferrer");
-          }
-        } catch (err) {
-          setAuthStatus(formatAuthError(err));
-        } finally {
-          signInBtn.disabled = false;
-        }
+        // Stay inside the app: do NOT bounce to Chrome if the native plugin isn't bridged yet.
+        setAuthStatus("Native Google Sign-In plugin not available in this APK build.");
+        signInBtn.disabled = false;
         return;
       }
 
