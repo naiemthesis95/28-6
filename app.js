@@ -15,7 +15,7 @@ const OWNER_EMAIL = "naiem.thesis@gmail.com";
 const PARTNER_EMAIL = "bazilajawaid40@gmail.com";
 const ALLOWED_EMAILS = [OWNER_EMAIL, PARTNER_EMAIL];
 
-const TODAY_ISO = "2027-01-02";
+const TODAY_ISO = formatIsoDate(new Date());
 const RATTLE_COOLDOWN_MS = 5.5 * 60 * 60 * 1000;
 const ARCHIVE_DELAY_MS = 24 * 60 * 60 * 1000;
 const CHAT_BOTH_SEEN_TTL_MS = 10 * 1000;
@@ -89,7 +89,7 @@ let customNoteDest = "mine";
 let stagedCornerNotes = [];
 let milestoneExpanded = false;
 let activeEmailKey = "";
-let calViewDate = new Date(2027, 0, 2);
+let calViewDate = new Date();
 let chatOpen = false;
 let tempOfflineChatOpen = false;
 let lastDbErrorCode = "";
@@ -122,7 +122,7 @@ let toastTimer = null;
 
 let state = {
   cycleStart: TODAY_ISO,
-  monthlyEntries: [{ month: "2027-01", date: TODAY_ISO }],
+  monthlyEntries: [{ month: TODAY_ISO.slice(0, 7), date: TODAY_ISO }],
   cycleLength: 28,
   quietDays: 6,
   cycleApprovedByPhool: false,
@@ -154,6 +154,20 @@ let state = {
 };
 
 let chatMessages = [];
+let serverState = null;
+let fbUpdate = null;
+
+function pushChanges() {
+  if (!dbRef || !fbUpdate || !serverState) return Promise.reject({ code: "not-synced-yet" });
+  const next = sanitizeForFirebase(state), changes = {};
+  const split = ["profiles", "cornerPlacements", "cornerMarkedAt", "ourCornerConfirmed"];
+  const diff = (path, a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) changes[path] = a ?? null; };
+  Object.keys(next).forEach((k) => {
+    if (split.includes(k)) ["bliss", "phool"].forEach((r) => diff(`${k}/${r}`, next[k]?.[r], serverState[k]?.[r]));
+    else diff(k, next[k], serverState[k]);
+  });
+  return Object.keys(changes).length ? fbUpdate(dbRef, changes) : Promise.resolve();
+}
 
 document.querySelectorAll("img[data-logo]").forEach((img) => {
   img.addEventListener("error", () => {
@@ -203,7 +217,7 @@ function normalizeState(raw) {
     : [{ month: cycleStart.slice(0, 7), date: cycleStart }];
   const notes = Array.isArray(safe.notes)
     ? safe.notes.filter((n) => n && typeof n.text === "string").slice(0, MAX_POCKET_NOTES)
-    : state.notes;
+    : (safe.cycleStart ? [] : state.notes);
   return {
     cycleStart,
     monthlyEntries: entries,
@@ -308,7 +322,7 @@ function promoteExpiredArchives(silent = true) {
     state.customCornerNotes = remainingCustom.slice(0, 60);
     state.cornerArchives = archives.slice(0, 100);
     writeLocalCache();
-    if (!silent && dbRef && fbSet) fbSet(dbRef, sanitizeForFirebase(state)).catch(() => {});
+    if (!silent) pushChanges().catch(() => {});
   }
   return changed;
 }
@@ -340,8 +354,8 @@ function saveState(toastMsg = "Saved") {
   state = normalizeState(state);
   promoteExpiredArchives(true);
   writeLocalCache();
-  if (dbRef && fbSet) {
-    fbSet(dbRef, sanitizeForFirebase(state))
+  if (dbRef) {
+    pushChanges()
       .then(() => { lastDbErrorCode = ""; setSyncBanner(""); showToast(toastMsg); })
       .catch((err) => {
         const code = err?.code || "permission-denied";
@@ -453,6 +467,15 @@ function purgeExpiredSeenChats() {
 }
 
 function markIncomingSeenAndTick() {
+  const drawer = document.getElementById("chatDrawer");
+  if (document.hidden || !drawer.getClientRects().length) return;
+  const partner = currentUserRole === "phool" ? "bliss" : "phool";
+  if (offlineBubbles[partner] && dbInstance) {
+    offlineBubbles[partner] = "";
+    import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js")
+      .then(({ ref, set }) => set(ref(dbInstance, `our_space/offlineBubbles/${partner}`), ""))
+      .catch(() => {});
+  }
   const now = Date.now();
   const unseen = chatMessages.filter((m) => !(m.seenBy && m.seenBy[currentUserRole]));
   if (!unseen.length || !dbInstance) return;
@@ -822,6 +845,14 @@ function renderPreviousArchives() {
   });
 }
 
+function appendCustomNotes(box, match) {
+  (state.customCornerNotes || []).filter(match).forEach((n) => {
+    const card = document.createElement("div"); card.className = "shared-entry-card";
+    card.innerHTML = `<div class="shared-entry-title">${escapeHtml(n.title || "Custom Note")}</div><div class="shared-entry-line"><span class="shared-author">${escapeHtml(n.by || "")}:</span> ${escapeHtml(n.text || "")}</div>`;
+    box.appendChild(card);
+  });
+}
+
 function renderProfile() {
   promoteExpiredArchives(false);
   document.querySelectorAll("#profileSeg button").forEach((b) => b.classList.toggle("active", b.dataset.who === currentCornerTab));
@@ -845,6 +876,8 @@ function renderProfile() {
         }
       });
     });
+    const ours = (n) => n.dest === "our";
+    if ((state.customCornerNotes || []).some(ours)) { hasAny = true; appendCustomNotes(acc, ours); }
     if (!hasAny) acc.innerHTML = `<div class="empty-state">No entries shifted to Our Corner yet.</div>`;
     renderPreviousArchives(); return;
   }
@@ -871,6 +904,7 @@ function renderProfile() {
     });
     acc.appendChild(det);
   });
+  appendCustomNotes(acc, (n) => n.byRole === currentUserRole && n.dest !== "our");
   renderStagedNotes(); renderPreviousArchives();
 }
 
@@ -891,9 +925,10 @@ function openChatWithPartner(targetRole) {
   switchTab("insight");
   tempOfflineChatOpen = !bothOnline();
   chatOpen = true;
-  markIncomingSeenAndTick();
   renderPresence();
+  markIncomingSeenAndTick();
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && chatOpen) markIncomingSeenAndTick(); });
 
 function enterApp(role) {
   currentUserRole = role;
@@ -1010,6 +1045,7 @@ document.getElementById("saveProfileBtn").addEventListener("click", () => {
 });
 
 async function cleanupListeners() {
+  serverState = null;
   [heartbeatTimer, cooldownTimer, insightTimer, archiveTimer, chatTickTimer].forEach(clearInterval);
   if (typeof unsubscribeDb === "function") unsubscribeDb();
   if (typeof unsubscribePresence === "function") unsubscribePresence();
@@ -1066,7 +1102,7 @@ async function initAuthAndSync() {
       signOut,
       onAuthStateChanged
     } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
-    const { getDatabase, ref, set, onValue, onDisconnect } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
+    const { getDatabase, ref, set, update, onValue, onDisconnect } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
 
     const app = initializeApp(FIREBASE_CONFIG);
     const auth = getAuth(app);
@@ -1075,7 +1111,7 @@ async function initAuthAndSync() {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: "select_account" });
 
-    dbInstance = db; fbSet = set; fbOnDisconnect = onDisconnect; authSignOut = () => signOut(auth);
+    dbInstance = db; fbSet = set; fbUpdate = update; fbOnDisconnect = onDisconnect; authSignOut = () => signOut(auth);
 
     getRedirectResult(auth).catch((err) => {
       setAuthStatus(formatAuthError(err));
@@ -1166,8 +1202,9 @@ async function initAuthAndSync() {
       heartbeatTimer = setInterval(markOnline, 30000);
 
       unsubscribeDb = onValue(dbRef, (snap) => {
-        if (snap.exists()) {
-          state = normalizeState(snap.val()); writeLocalCache();
+        if (!snap.exists()) serverState = {};
+        else {
+          state = normalizeState(snap.val()); serverState = sanitizeForFirebase(state); writeLocalCache();
           checkIncomingRattle(); renderRattleCooldown(); renderCycleTab(); renderInsightTab(); renderProfile();
         }
       });
