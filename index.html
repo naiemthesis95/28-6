@@ -58,7 +58,6 @@
       </div>
     </header>
 
-    <!-- Presence Bar (Bliss & Phool live dots + unseen chat bubbles) -->
     <div id="presenceBar" class="presence-bar hidden" aria-label="Online status">
       <div class="presence-wrap">
         <div id="bubbleBliss" class="chat-bubble-float hidden"></div>
@@ -78,7 +77,6 @@
       </div>
     </div>
 
-    <!-- Google Sign-In -->
     <section id="authView" class="card auth-card">
       <div class="auth-halo">
         <img data-logo src="./logo.png" alt="28.6 logo" class="logo-img logo-auth" />
@@ -89,11 +87,9 @@
       <div id="authStatus" class="small-muted"></div>
     </section>
 
-    <!-- Main App -->
     <main id="mainView" class="hidden main-stack">
       <!-- Tab 1: Cycle -->
       <section id="tabCycle" class="tab-stack">
-        <!-- Orbit Hero + Day 1 Confirmation Lock -->
         <div class="card orbit-hero">
           <div class="orbit-ring-wrap">
             <img id="orbitLogo" data-logo src="./logo.png" alt="28.6 orbit" class="logo-img logo-orbit" />
@@ -114,23 +110,22 @@
           </div>
 
           <div class="row-form full-w">
-            <input id="cycleStartInput" type="date" aria-label="Start of current cycle" />
-            <button id="saveCycleBtn" class="btn compact" type="button">Log Day 1</button>
+            <input id="cycleStartInput" type="date" aria-label="First day of current cycle" />
+            <button id="saveCycleBtn" class="btn compact" type="button">Propose Day 1</button>
           </div>
 
           <div class="confirm-row full-w">
-            <span id="confirmStatusText" class="small-muted">Awaiting Phool's confirmation</span>
-            <button id="confirmCycleBtn" class="mini-btn" type="button">Confirm Day 1</button>
+            <span id="confirmStatusText" class="small-muted">Awaiting Phool's approval</span>
+            <button id="confirmCycleBtn" class="mini-btn" type="button">Approve</button>
           </div>
           <div id="syncBanner" class="sync-note full-w hidden"></div>
         </div>
 
-        <!-- Cycle Calendar (Future months colorified when previous cycle confirmed by both) -->
         <div class="card">
           <div class="modal-head">
             <div>
               <div id="calMonthTitle" class="section-title mb-0">January 2027</div>
-              <div id="calModeNote" class="small-muted">Current &amp; past months stay neutral</div>
+              <div id="calModeNote" class="small-muted">Only months with entries are colorized</div>
             </div>
             <div class="modal-nav">
               <button id="calPrevBtn" class="mini-btn" type="button">Prev</button>
@@ -152,10 +147,9 @@
           <div id="calSelectedInfo" class="small-muted mt-10"></div>
         </div>
 
-        <!-- Phase-Adaptive Care Signals -->
         <div class="card">
           <div class="section-head">
-            <span class="section-title">Care Signals</span>
+            <span class="section-title">Daily Care Signals</span>
             <span id="signalPhaseLabel" class="small-muted">Rest care</span>
           </div>
           <div id="signalsBox" class="signals"></div>
@@ -166,7 +160,6 @@
           <div id="lastSignalText" class="small-muted mt-10">No signal sent yet.</div>
         </div>
 
-        <!-- Collapsible Previous Cycle Entries (Bottom, no entries listed) -->
         <div class="card">
           <div class="section-head mb-0">
             <span class="section-title">Previous Cycle Entries</span>
@@ -178,32 +171,28 @@
             </button>
           </div>
           <div id="manualEditPanel" class="hidden mt-12">
-            <div class="grid-2">
-              <div>
-                <label class="field-k" for="manualPrevStartInput">Previous Day 1</label>
-                <input id="manualPrevStartInput" type="date" />
-              </div>
-              <div>
-                <label class="field-k" for="manualNextStartInput">Next Day 1</label>
-                <input id="manualNextStartInput" type="date" />
-              </div>
+            <div class="row-form mt-0">
+              <input id="monthEntryMonthInput" type="month" aria-label="Month" />
+              <input id="monthEntryDateInput" type="date" aria-label="Day 1 date for that month" />
+              <button id="addMonthEntryBtn" class="btn compact" type="button">Add Month</button>
             </div>
+            <div id="monthEntriesList" class="mt-8"></div>
             <div class="grid-2 mt-10">
-              <div>
-                <label class="field-k" for="manualCycleLenInput">Calculated / Cycle Length</label>
-                <input id="manualCycleLenInput" type="number" min="18" max="45" value="28" />
+              <div class="calc-readout">
+                <span class="field-k">Calculated Length</span>
+                <div id="calcSpanText" class="calc-val">28 days</div>
               </div>
               <div class="calc-readout">
-                <span class="field-k">Pattern Span</span>
-                <div id="calcSpanText" class="calc-val">28 days</div>
+                <span class="field-k">Approval</span>
+                <div id="prevApprovalBadge" class="calc-val">Pending Phool</div>
               </div>
             </div>
             <div class="row-form mt-10">
-              <button id="saveManualCycleBtn" class="btn compact" type="button">Apply Pattern</button>
-              <button id="confirmPrevCycleBtn" class="mini-btn" type="button">Confirm Pattern</button>
-              <button id="resetPhoolLockBtn" class="btn secondary compact hidden" type="button">Unlock Day 1</button>
+              <button id="submitEntriesBtn" class="btn compact" type="button">Submit for Approval</button>
+              <button id="confirmPrevCycleBtn" class="mini-btn" type="button">Approve (Phool)</button>
+              <button id="resetPhoolLockBtn" class="btn secondary compact hidden" type="button">Unlock</button>
             </div>
-            <div id="prevConfirmStatus" class="small-muted mt-8">Needs confirmation from both Bliss &amp; Phool to colorize future months.</div>
+            <div id="prevConfirmStatus" class="small-muted mt-8">Default is 28 days until monthly entries are submitted and approved by Phool.</div>
           </div>
         </div>
       </section>
@@ -243,12 +232,11 @@
           <div id="meetCountdown" class="meet-countdown mt-12">Plan our next date together.</div>
         </div>
 
-        <!-- Collapsible Partner Chat Drawer -->
         <section id="chatDrawer" class="card chat-drawer hidden" aria-label="Quiet chat">
           <div class="chat-head">
             <div>
               <div id="chatTitle" class="section-title mb-0">Quiet Chat</div>
-              <div id="chatSubtitle" class="small-muted">Seen or replied messages clear for both</div>
+              <div id="chatSubtitle" class="small-muted">Vanishes 10s after both see it</div>
             </div>
             <button id="chatCollapseBtn" class="mini-btn" type="button">Hide</button>
           </div>
@@ -292,7 +280,6 @@
           </div>
 
           <div id="cornerBanner" class="corner-banner mt-12"></div>
-
           <div id="accordions" class="mt-12"></div>
 
           <div id="customNoteBox" class="custom-note-box mt-12">
