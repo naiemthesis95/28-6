@@ -80,7 +80,12 @@ jobs:
 
           gs_path = Path("android/app/google-services.json")
           gs_data = json.loads(gs_path.read_text(encoding="utf-8"))
-          pkgs = [c.get("android_client_info", {}).get("package_name") for c in gs_data.get("client", [])]
+          pkgs = [
+              c.get("client_info", {})
+               .get("android_client_info", {})
+               .get("package_name")
+              for c in gs_data.get("client", [])
+          ]
           print("google-services.json packages:", pkgs)
           assert "com.naiem.corner286" in pkgs, f"Expected com.naiem.corner286, got {pkgs}"
 
