@@ -960,6 +960,7 @@ function enterApp(role) {
   promoteExpiredArchives(false);
   switchTab("cycle"); renderPresence(); renderRattleCooldown();
   showLock();
+  watchExtras();
 }
 
 // App lock (PIN is kept only on this phone, as a salted hash)
@@ -993,6 +994,7 @@ function unlock() {
   appLocked = false; lockInput.blur(); lockEl.style.display = "none";
   document.querySelector(".app").inert = false;
   if (chatOpen) markIncomingSeenAndTick();
+  if (pendingHearts) hearts();
 }
 lockInput.addEventListener("input", async () => {
   lockInput.value = lockInput.value.replace(/\D/g, "");
@@ -1025,6 +1027,138 @@ NativeApp?.addListener("backButton", () => {
   const onCycle = !document.getElementById("tabCycle").classList.contains("hidden");
   if (signedIn && !appLocked && !onCycle) switchTab("cycle");
   else NativeApp.minimizeApp();
+});
+
+// Question of the day, Thinking of you, Open-later letters
+const QUESTIONS = ["What made you smile today?","Which memory of us do you replay most?","Where should we go together next?","What can I do to make this week easier?","What song reminds you of us?","What are you proud of lately?","Describe our perfect lazy day.","What food should we try together?","When did you last miss me?","What is one dream you haven't told me much about?"];
+const FB_DB = () => import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
+const other = () => currentUserRole === "phool" ? "bliss" : "phool";
+const nameOf = (r) => r === "phool" ? "Phool" : "Bliss";
+const dayKey = () => formatIsoDate(new Date());
+async function write(path, value) {
+  if (!dbInstance) throw new Error("offline");
+  const { ref, set } = await FB_DB();
+  await set(ref(dbInstance, `our_space/${path}`), value);
+}
+const makeCard = (html) => { const c = document.createElement("div"); c.className = "card"; c.innerHTML = html; return c; };
+const field = 'style="width:100%;box-sizing:border-box;margin-top:8px"';
+const btn = 'type="button" style="margin-top:8px;padding:10px 16px;border:0;border-radius:14px;background:var(--pink);color:#fff;font-weight:700"';
+let qotd = {}, letters = {}, pendingHearts = false, lastPoke = 0, extraUnsubs = [];
+const opened = {};
+
+const pokeBtn = document.createElement("button");
+pokeBtn.className = "icon-btn"; pokeBtn.type = "button"; pokeBtn.title = "Thinking of you";
+pokeBtn.setAttribute("aria-label", "Thinking of you");
+pokeBtn.style.cssText = "display:none;color:#FF4F93";
+pokeBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-8-5.2-8-11a4.5 4.5 0 0 1 8-2.8A4.5 4.5 0 0 1 20 10c0 5.8-8 11-8 11z"/></svg>';
+document.getElementById("rattleBtn").before(pokeBtn);
+const qCard = makeCard(`<div style="font-weight:700">Question of the day</div><div data-q style="margin-top:6px"></div><div data-a class="small-muted" style="margin-top:8px"></div><div data-form><input ${field} placeholder="Your answer" maxlength="200"><button ${btn}>Answer</button></div>`);
+document.getElementById("tabInsight").prepend(qCard);
+const letterCard = makeCard(`<div style="font-weight:700">Open-later letters 💌</div><input data-title ${field} placeholder="Title (you both see this)" maxlength="60"><textarea data-body ${field} rows="4" placeholder="Your letter"></textarea><div class="small-muted" style="margin-top:8px">Opens on</div><input data-date type="date" ${field}><button ${btn} data-seal>Seal letter</button><div data-list></div>`);
+document.getElementById("tabCorner").appendChild(letterCard);
+document.getElementById("profileSeg").addEventListener("click", () => renderLetters());
+
+function renderQ() {
+  const q = QUESTIONS[Math.floor(Date.parse(dayKey()) / 864e5) % QUESTIONS.length];
+  const a = qotd[dayKey()] || {}, mine = a[currentUserRole], theirs = a[other()];
+  qCard.querySelector("[data-q]").textContent = q;
+  qCard.querySelector("[data-form]").style.display = mine ? "none" : "";
+  qCard.querySelector("[data-a]").innerText = mine ? `You: ${mine}\n${nameOf(other())}: ${theirs || "waiting…"}` : theirs ? `${nameOf(other())} has answered. Answer to reveal.` : "";
+}
+qCard.querySelector("button").addEventListener("click", () => {
+  const input = qCard.querySelector("input"), text = input.value.trim();
+  if (text) write(`qotd/${dayKey()}/${currentUserRole}`, text).then(() => { input.value = ""; }).catch(() => showToast("Not saved"));
+});
+
+function hearts() {
+  if (appLocked || document.hidden) { pendingHearts = true; return; }
+  pendingHearts = false;
+  showToast(`${nameOf(other())} is thinking of you 💗`);
+  for (let i = 0; i < 24; i++) {
+    const h = document.createElement("div");
+    h.textContent = "💗";
+    h.style.cssText = `position:fixed;left:${Math.random() * 90}vw;bottom:-40px;font-size:${20 + Math.random() * 24}px;pointer-events:none;z-index:9999`;
+    document.body.appendChild(h);
+    h.animate([{ transform: "translateY(0)", opacity: 1 }, { transform: "translateY(-105vh)", opacity: 0 }], { duration: 2200 + Math.random() * 1500, delay: Math.random() * 600, fill: "forwards" }).onfinish = () => h.remove();
+  }
+}
+pokeBtn.addEventListener("click", (e) => {
+  const b = e.currentTarget; b.disabled = true; setTimeout(() => { b.disabled = false; }, 5000);
+  write(`poke/${currentUserRole}`, { at: Date.now() }).then(() => showToast("Sent 💗")).catch(() => showToast("Not sent"));
+});
+
+const b64 = (u) => btoa(Array.from(u, (c) => String.fromCharCode(c)).join(""));
+const unb64 = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
+const aes = (raw) => crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+async function node(path) { const { ref } = await FB_DB(); return ref(dbInstance, path); }
+letterCard.querySelector("[data-seal]").addEventListener("click", async (e) => {
+  const seal = e.currentTarget;
+  const [t, body, date] = ["title", "body", "date"].map((k) => letterCard.querySelector(`[data-${k}]`));
+  if (!body.value.trim() || !date.value) return showToast("Write a letter and pick a date");
+  let msg = letterCard.querySelector("[data-msg]");
+  if (!msg) { msg = document.createElement("div"); msg.dataset.msg = ""; msg.className = "small-muted"; msg.style.marginTop = "6px"; seal.after(msg); }
+  if (!seal.dataset.armed) {
+    seal.dataset.armed = "1"; seal.textContent = "Tap again to seal";
+    msg.textContent = "A sealed letter can't be edited or deleted.";
+    setTimeout(() => { delete seal.dataset.armed; seal.textContent = "Seal letter"; }, 5000);
+    return;
+  }
+  delete seal.dataset.armed; seal.textContent = "Sealing…"; seal.disabled = true;
+  msg.textContent = "";
+  try {
+    const raw = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aes(raw), new TextEncoder().encode(body.value));
+    const id = `${Date.now()}_${currentUserRole}`, openAt = new Date(`${date.value}T00:00`).getTime();
+    const { set } = await FB_DB();
+    const { getAuth } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
+    const from = getAuth().currentUser?.email || currentUserRole;
+    await set(await node(`letter_keys/${id}`), { k: b64(raw), openAt, from });
+    await set(await node(`letters/${id}`), { by: currentUserRole, title: t.value.trim() || "A letter", openOn: date.value, openAt, iv: b64(iv), data: b64(new Uint8Array(data)) });
+    t.value = body.value = date.value = "";
+    msg.textContent = "Letter sealed 💌";
+  } catch (err) { msg.textContent = `Not saved: ${err.code || err.message || err}`; }
+  seal.disabled = false; seal.textContent = "Seal letter";
+});
+function renderLetters() {
+  letterCard.style.display = currentCornerTab === "shared" ? "" : "none";
+  const list = letterCard.querySelector("[data-list]");
+  list.innerHTML = "";
+  Object.entries(letters).forEach(([id, l]) => {
+    const days = Math.ceil((l.openAt - Date.now()) / 864e5), ready = days <= 0, own = l.by === currentUserRole;
+    const status = ready ? (own ? "ready for " + nameOf(other()) : "ready to open") : `🔒 opens ${escapeHtml(l.openOn)} · ${days} day${days === 1 ? "" : "s"} to go`;
+    const row = document.createElement("div"); row.className = "shared-entry-card"; row.style.marginTop = "10px";
+    row.innerHTML = `<div class="shared-entry-title">${escapeHtml(l.title)}</div><div class="small-muted">From ${nameOf(l.by)} · ${status}</div>${opened[id] ? `<div style="white-space:pre-wrap;margin-top:8px">${escapeHtml(opened[id])}</div>` : ready && !own ? `<button ${btn}>Open</button>` : ""}`;
+    row.querySelector("button")?.addEventListener("click", async () => {
+      try {
+        const { get } = await FB_DB();
+        const key = (await get(await node(`letter_keys/${id}`))).val();
+        const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(l.iv) }, await aes(unb64(key.k)), unb64(l.data));
+        opened[id] = new TextDecoder().decode(plain);
+        renderLetters();
+      } catch { showToast("Couldn't open yet"); }
+    });
+    list.appendChild(row);
+  });
+}
+function clearExtras() {
+  pokeBtn.style.display = "none"; document.getElementById("modeBadge").style.display = ""; extraUnsubs.forEach((u) => u()); extraUnsubs = []; qotd = {}; letters = {}; lastPoke = 0; pendingHearts = false;
+  Object.keys(opened).forEach((k) => delete opened[k]);
+}
+async function watchExtras() {
+  renderQ(); renderLetters();
+  if (!dbInstance) return;
+  const { ref, onValue } = await FB_DB();
+  clearExtras();
+  pokeBtn.style.display = "";
+  document.getElementById("modeBadge").style.display = "none";
+  const on = (path, fn) => extraUnsubs.push(onValue(ref(dbInstance, `our_space/${path}`), (snap) => fn(snap.val())));
+  on("qotd", (v) => { qotd = v || {}; renderQ(); });
+  extraUnsubs.push(onValue(ref(dbInstance, "letters"), (snap) => { letters = snap.val() || {}; renderLetters(); }));
+  on(`poke/${other()}`, (v) => { if (v && v.at > lastPoke && Date.now() - v.at < 600000) { lastPoke = v.at; hearts(); } });
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { Object.keys(opened).forEach((k) => delete opened[k]); renderLetters(); }
+  else { renderQ(); renderLetters(); }
 });
 
 // Event bindings
@@ -1111,6 +1245,7 @@ document.getElementById("saveProfileBtn").addEventListener("click", () => {
 });
 
 async function cleanupListeners() {
+  clearExtras();
   serverState = null;
   [heartbeatTimer, cooldownTimer, insightTimer, archiveTimer, chatTickTimer].forEach(clearInterval);
   if (typeof unsubscribeDb === "function") unsubscribeDb();
