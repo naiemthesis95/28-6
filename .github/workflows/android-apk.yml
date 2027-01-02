@@ -50,7 +50,90 @@ jobs:
           }
           EOF
           npx cap add android
-          npx cap sync android
+
+      - name: Inject google-services.json, version & keystore
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUM: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Missing GOOGLE_SERVICES_JSON secret"
+            exit 1
+          fi
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "Missing ANDROID_KEYSTORE_B64 secret"
+            exit 1
+          fi
+
+          mkdir -p android/app
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > android/app/corner286.jks
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, os, re
+
+          gs_path = Path("android/app/google-services.json")
+          gs_data = json.loads(gs_path.read_text(encoding="utf-8"))
+          pkgs = [c.get("android_client_info", {}).get("package_name") for c in gs_data.get("client", [])]
+          print("google-services.json packages:", pkgs)
+          assert "com.naiem.corner286" in pkgs, f"Expected com.naiem.corner286, got {pkgs}"
+
+          run_num = int(os.environ.get("RUN_NUM", "1"))
+          run_attempt = int(os.environ.get("RUN_ATTEMPT", "1"))
+          version_code = 1000 + (run_num * 10) + max(0, run_attempt - 1)
+          version_name = f"1.0.{run_num}" if run_attempt == 1 else f"1.0.{run_num}.{run_attempt}"
+
+          store_pass = os.environ["STORE_PASS"].replace("'", "\\'")
+          key_alias = os.environ["KEY_ALIAS"].replace("'", "\\'")
+          key_pass = os.environ["KEY_PASS"].replace("'", "\\'")
+
+          gradle = Path("android/app/build.gradle")
+          text = gradle.read_text(encoding="utf-8")
+
+          if re.search(r"versionCode\s+\d+", text):
+              text = re.sub(r"versionCode\s+\d+", f"versionCode {version_code}", text, count=1)
+          else:
+              text = re.sub(r"(defaultConfig\s*\{)", rf"\1\n        versionCode {version_code}", text, count=1)
+
+          if re.search(r'versionName\s+"[^"]+"', text):
+              text = re.sub(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', text, count=1)
+          else:
+              text = re.sub(r"(defaultConfig\s*\{)", rf'\1\n        versionName "{version_name}"', text, count=1)
+
+          signing_block = f"""
+              signingConfigs {{
+                  custom {{
+                      storeFile file('corner286.jks')
+                      storePassword '{store_pass}'
+                      keyAlias '{key_alias}'
+                      keyPassword '{key_pass}'
+                  }}
+              }}
+          """
+          if "signingConfigs {" not in text and "buildTypes {" in text:
+              text = text.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+          if "signingConfig signingConfigs.custom" not in text:
+              text = re.sub(
+                  r"(buildTypes\s*\{[\s\S]*?debug\s*\{)",
+                  r"\1\n            signingConfig signingConfigs.custom",
+                  text,
+                  count=1,
+              )
+          if "com.google.gms.google-services" not in text:
+              text = text.rstrip() + "\napply plugin: 'com.google.gms.google-services'\n"
+
+          gradle.write_text(text, encoding="utf-8")
+          print(f"Set versionCode={version_code}, versionName={version_name}")
+          PY
+
+      - name: Sync Capacitor plugins after Firebase config
+        run: npx cap sync android
 
       - name: Sync custom app icon, name & back gesture
         run: |
@@ -104,110 +187,22 @@ jobs:
                   fg_canvas.alpha_composite(fitted, offset)
                   fg_canvas.save(out_dir / "ic_launcher_foreground.png")
               print(f"Resized & padded {src_img} into mipmap-* folders")
-          else:
-              print("WARNING: No icon file found in repo.")
 
           main_act = Path("android/app/src/main/java/com/naiem/corner286/MainActivity.java")
           main_act.parent.mkdir(parents=True, exist_ok=True)
           main_act.write_text("""package com.naiem.corner286;
 
           import android.os.Bundle;
-          import androidx.activity.OnBackPressedCallback;
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-
-                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-                      @Override
-                      public void handleOnBackPressed() {
-                          if (bridge != null && bridge.getWebView() != null && bridge.getWebView().canGoBack()) {
-                              bridge.getWebView().goBack();
-                          } else {
-                              setEnabled(false);
-                              getOnBackPressedDispatcher().onBackPressed();
-                              setEnabled(true);
-                          }
-                      }
-                  });
               }
           }
           """, encoding="utf-8")
-          print("Patched MainActivity.java with back gesture handler")
-          PY
-
-      - name: Inject google-services.json, version & keystore
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          RUN_NUM: ${{ github.run_number }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "Missing GOOGLE_SERVICES_JSON secret"
-            exit 1
-          fi
-          if [ -z "$KEYSTORE_B64" ]; then
-            echo "Missing ANDROID_KEYSTORE_B64 secret"
-            exit 1
-          fi
-
-          mkdir -p android/app
-          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
-          printf '%s' "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > android/app/corner286.jks
-
-          python3 - <<'PY'
-          from pathlib import Path
-          import os, re
-
-          run_num = int(os.environ.get("RUN_NUM", "1"))
-          run_attempt = int(os.environ.get("RUN_ATTEMPT", "1"))
-          version_code = 1000 + (run_num * 10) + max(0, run_attempt - 1)
-          version_name = f"1.0.{run_num}" if run_attempt == 1 else f"1.0.{run_num}.{run_attempt}"
-
-          store_pass = os.environ["STORE_PASS"].replace("'", "\\'")
-          key_alias = os.environ["KEY_ALIAS"].replace("'", "\\'")
-          key_pass = os.environ["KEY_PASS"].replace("'", "\\'")
-
-          gradle = Path("android/app/build.gradle")
-          text = gradle.read_text(encoding="utf-8")
-
-          if re.search(r"versionCode\s+\d+", text):
-              text = re.sub(r"versionCode\s+\d+", f"versionCode {version_code}", text, count=1)
-          else:
-              text = re.sub(r"(defaultConfig\s*\{)", rf"\1\n        versionCode {version_code}", text, count=1)
-
-          if re.search(r'versionName\s+"[^"]+"', text):
-              text = re.sub(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', text, count=1)
-          else:
-              text = re.sub(r"(defaultConfig\s*\{)", rf'\1\n        versionName "{version_name}"', text, count=1)
-
-          signing_block = f"""
-              signingConfigs {{
-                  custom {{
-                      storeFile file('corner286.jks')
-                      storePassword '{store_pass}'
-                      keyAlias '{key_alias}'
-                      keyPassword '{key_pass}'
-                  }}
-              }}
-          """
-          if "signingConfigs {" not in text and "buildTypes {" in text:
-              text = text.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
-          if "signingConfig signingConfigs.custom" not in text:
-              text = re.sub(
-                  r"(buildTypes\s*\{[\s\S]*?debug\s*\{)",
-                  r"\1\n            signingConfig signingConfigs.custom",
-                  text,
-                  count=1,
-              )
-          gradle.write_text(text, encoding="utf-8")
-          print(f"Set versionCode={version_code}, versionName={version_name}")
+          print("Wrote minimal MainActivity.java")
           PY
 
       - name: Build Debug APK
