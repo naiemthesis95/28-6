@@ -98,6 +98,20 @@ jobs:
           key_alias = os.environ["KEY_ALIAS"].replace("'", "\\'")
           key_pass = os.environ["KEY_PASS"].replace("'", "\\'")
 
+          # Ensure google-services classpath exists in root android/build.gradle
+          root_gradle = Path("android/build.gradle")
+          if root_gradle.exists():
+              rtext = root_gradle.read_text(encoding="utf-8")
+              if "com.google.gms:google-services" not in rtext:
+                  rtext = re.sub(
+                      r"(dependencies\s*\{)",
+                      r"\1\n        classpath 'com.google.gms:google-services:4.4.2'",
+                      rtext,
+                      count=1,
+                  )
+                  root_gradle.write_text(rtext, encoding="utf-8")
+                  print("Added google-services classpath to android/build.gradle")
+
           gradle = Path("android/app/build.gradle")
           text = gradle.read_text(encoding="utf-8")
 
@@ -140,7 +154,7 @@ jobs:
       - name: Sync Capacitor plugins after Firebase config
         run: npx cap sync android
 
-      - name: Sync custom app icon, name & back gesture
+      - name: Sync custom app icon, name & crash viewer
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -197,24 +211,62 @@ jobs:
           main_act.parent.mkdir(parents=True, exist_ok=True)
           main_act.write_text("""package com.naiem.corner286;
 
+          import android.graphics.Color;
           import android.os.Bundle;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.util.Log;
           import com.getcapacitor.BridgeActivity;
+          import java.io.PrintWriter;
+          import java.io.StringWriter;
 
           public class MainActivity extends BridgeActivity {
               @Override
               protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
+                  Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+                      StringWriter sw = new StringWriter();
+                      throwable.printStackTrace(new PrintWriter(sw));
+                      String trace = sw.toString();
+                      Log.e("CORNER286_CRASH", trace);
+                      runOnUiThread(() -> {
+                          ScrollView sv = new ScrollView(this);
+                          sv.setBackgroundColor(Color.WHITE);
+                          TextView tv = new TextView(this);
+                          tv.setText("CRASH:\\n" + trace);
+                          tv.setTextColor(Color.BLACK);
+                          tv.setPadding(32, 64, 32, 64);
+                          tv.setTextIsSelectable(true);
+                          sv.addView(tv);
+                          setContentView(sv);
+                      });
+                  });
+                  try {
+                      super.onCreate(savedInstanceState);
+                  } catch (Throwable t) {
+                      StringWriter sw = new StringWriter();
+                      t.printStackTrace(new PrintWriter(sw));
+                      ScrollView sv = new ScrollView(this);
+                      sv.setBackgroundColor(Color.WHITE);
+                      TextView tv = new TextView(this);
+                      tv.setText("ONCREATE CRASH:\\n" + sw.toString());
+                      tv.setTextColor(Color.BLACK);
+                      tv.setPadding(32, 64, 32, 64);
+                      tv.setTextIsSelectable(true);
+                      sv.addView(tv);
+                      setContentView(sv);
+                  }
               }
           }
           """, encoding="utf-8")
-          print("Wrote minimal MainActivity.java")
+          print("Wrote MainActivity.java with on-screen crash viewer")
           PY
 
       - name: Build Debug APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --stacktrace 2>&1 | tee build.log
+          grep -i "google" build.log || true
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
