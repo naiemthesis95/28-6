@@ -468,7 +468,7 @@ function purgeExpiredSeenChats() {
 
 function markIncomingSeenAndTick() {
   const drawer = document.getElementById("chatDrawer");
-  if (document.hidden || !drawer.getClientRects().length) return;
+  if (appLocked || document.hidden || !drawer.getClientRects().length) return;
   const partner = currentUserRole === "phool" ? "bliss" : "phool";
   if (offlineBubbles[partner] && dbInstance) {
     offlineBubbles[partner] = "";
@@ -959,7 +959,73 @@ function enterApp(role) {
 
   promoteExpiredArchives(false);
   switchTab("cycle"); renderPresence(); renderRattleCooldown();
+  showLock();
 }
+
+// App lock (PIN is kept only on this phone, as a salted hash)
+const PIN_KEY = "28_6_pin", FAIL_KEY = "28_6_pin_fail";
+let appLocked = false;
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+async function hashPin(pin, salt) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: enc.encode(salt), iterations: 100000 }, key, 256);
+  return Array.from(new Uint8Array(bits)).join(".");
+}
+const lockEl = document.createElement("div");
+lockEl.style.cssText = "position:fixed;inset:0;z-index:99999;background:#F7F5F2;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center";
+lockEl.innerHTML = `<img src="./logo.png" alt="" width="84" height="84"><div id="lockTitle" class="auth-heading"></div><input id="lockInput" type="password" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="••••" style="max-width:180px;text-align:center;font-size:24px;letter-spacing:10px"><div id="lockMsg" class="small-muted"></div>`;
+document.body.appendChild(lockEl);
+const lockInput = lockEl.querySelector("#lockInput");
+let firstPin = "";
+function lockText(title, msg = "") { lockEl.querySelector("#lockTitle").textContent = title; lockEl.querySelector("#lockMsg").textContent = msg; }
+function showLock() {
+  appLocked = true; firstPin = ""; lockInput.value = "";
+  document.activeElement?.blur();
+  document.querySelector(".app").inert = true;
+  lockEl.style.display = "flex";
+  lockText(store.get(PIN_KEY) ? "Enter your PIN" : "Create a 4-digit PIN");
+}
+function unlock() {
+  appLocked = false; lockInput.blur(); lockEl.style.display = "none";
+  document.querySelector(".app").inert = false;
+  if (chatOpen) markIncomingSeenAndTick();
+}
+lockInput.addEventListener("input", async () => {
+  lockInput.value = lockInput.value.replace(/\D/g, "");
+  const pin = lockInput.value;
+  if (pin.length < 4) return;
+  lockInput.value = "";
+  const saved = store.get(PIN_KEY);
+  if (!saved) {
+    if (!firstPin) { firstPin = pin; lockText("Enter it again"); return; }
+    if (pin !== firstPin) { firstPin = ""; lockText("Create a 4-digit PIN", "PINs didn't match"); return; }
+    const salt = String(Math.random()).slice(2);
+    store.set(PIN_KEY, { salt, hash: await hashPin(pin, salt) });
+    unlock(); return;
+  }
+  const fail = store.get(FAIL_KEY) || { n: 0, until: 0 };
+  if (Date.now() < fail.until) { lockText("Enter your PIN", `Wait ${Math.ceil((fail.until - Date.now()) / 1000)}s`); return; }
+  if (await hashPin(pin, saved.salt) === saved.hash) { store.set(FAIL_KEY, { n: 0, until: 0 }); unlock(); return; }
+  const n = fail.n + 1;
+  store.set(FAIL_KEY, { n, until: n >= 5 ? Date.now() + 30000 : 0 });
+  lockText("Enter your PIN", n >= 5 ? "Too many tries. Wait 30s" : "Wrong PIN");
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && !document.getElementById("mainView").classList.contains("hidden")) showLock();
+});
+
+// Android back gesture: other tabs return to Cycle; Cycle, lock and sign-in screens minimize the app
+const NativeApp = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.App : null;
+NativeApp?.addListener("backButton", () => {
+  const signedIn = !document.getElementById("mainView").classList.contains("hidden");
+  const onCycle = !document.getElementById("tabCycle").classList.contains("hidden");
+  if (signedIn && !appLocked && !onCycle) switchTab("cycle");
+  else NativeApp.minimizeApp();
+});
 
 // Event bindings
 document.getElementById("rattleBtn").addEventListener("click", triggerRattle);
