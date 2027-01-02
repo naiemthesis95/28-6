@@ -691,7 +691,7 @@ function renderCalendar() {
 
   document.getElementById("calMonthTitle").textContent = firstDay.toLocaleDateString([], { month: "long", year: "numeric" });
   document.getElementById("calModeNote").textContent = shouldColor
-    ? `Colorized (entry present & approved)`
+    ? "Colorized (entry present & approved)"
     : state.cycleApprovedByPhool ? "No entry for this month — neutral" : "Awaiting Phool's approval";
 
   const todayIso = formatIsoDate(new Date());
@@ -1030,7 +1030,11 @@ document.getElementById("signOutBtn").addEventListener("click", async () => {
   setAuthStatus("Signed out.");
 });
 
-function formatAuthError(err) { return `Sign-in error: ${err?.code || err?.name || "auth-failed"}`; }
+function formatAuthError(err) {
+  const code = err?.code || err?.name || "auth-failed";
+  const msg = err?.message ? ` (${err.message})` : "";
+  return `Sign-in error: ${code}${msg}`;
+}
 
 function getCapacitorPlugins() {
   const cap = window.Capacitor || {};
@@ -1050,7 +1054,18 @@ async function initAuthAndSync() {
   const signInBtn = document.getElementById("googleSignInBtn");
   try {
     const { initializeApp } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js");
-    const { getAuth, GoogleAuthProvider, setPersistence, browserLocalPersistence, signInWithPopup, signInWithCredential, signOut, onAuthStateChanged } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
+    const {
+      getAuth,
+      GoogleAuthProvider,
+      setPersistence,
+      browserLocalPersistence,
+      signInWithPopup,
+      signInWithRedirect,
+      getRedirectResult,
+      signInWithCredential,
+      signOut,
+      onAuthStateChanged
+    } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js");
     const { getDatabase, ref, set, onValue, onDisconnect } = await import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
 
     const app = initializeApp(FIREBASE_CONFIG);
@@ -1062,20 +1077,73 @@ async function initAuthAndSync() {
 
     dbInstance = db; fbSet = set; fbOnDisconnect = onDisconnect; authSignOut = () => signOut(auth);
 
+    getRedirectResult(auth).catch((err) => {
+      setAuthStatus(formatAuthError(err));
+    });
+
     authTriggerFn = async () => {
       signInBtn.disabled = true;
+      setAuthStatus("Opening Google sign-in...");
+
       if (window.Capacitor?.isNativePlatform?.()) {
         const { FirebaseAuthentication } = getCapacitorPlugins();
         if (FirebaseAuthentication?.signInWithGoogle) {
           try {
-            const nativeResult = await FirebaseAuthentication.signInWithGoogle({ clientId: WEB_CLIENT_ID, skipNativeAuth: false });
-            const idToken = nativeResult?.credential?.idToken || nativeResult?.user?.credential?.idToken || nativeResult?.idToken || "";
-            if (idToken) { await signInWithCredential(auth, GoogleAuthProvider.credential(idToken)); return; }
-          } catch (err) { setAuthStatus(formatAuthError(err)); } finally { signInBtn.disabled = false; }
+            const nativeResult = await FirebaseAuthentication.signInWithGoogle({
+              clientId: WEB_CLIENT_ID,
+              skipNativeAuth: false
+            });
+            const idToken =
+              nativeResult?.credential?.idToken ||
+              nativeResult?.user?.credential?.idToken ||
+              nativeResult?.idToken ||
+              "";
+            if (idToken) {
+              await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
+              return;
+            }
+          } catch (err) {
+            setAuthStatus(formatAuthError(err));
+          } finally {
+            signInBtn.disabled = false;
+          }
           return;
         }
       }
-      try { await signInWithPopup(auth, provider); } catch (err) { setAuthStatus(formatAuthError(err)); } finally { signInBtn.disabled = false; }
+
+      const isWebOrigin =
+        window.location.protocol === "https:" ||
+        window.location.hostname === "localhost" ||
+        window.location.hostname === "127.0.0.1";
+
+      if (!isWebOrigin) {
+        setAuthStatus("Google sign-in isn't supported in Acode preview. Open GitHub Pages or the APK.");
+        showToast("Use GitHub Pages or APK for Google sign-in");
+        signInBtn.disabled = false;
+        return;
+      }
+
+      try {
+        await signInWithPopup(auth, provider);
+      } catch (err) {
+        const code = err?.code || "";
+        if (
+          code === "auth/popup-blocked" ||
+          code === "auth/operation-not-supported-in-this-environment" ||
+          code === "auth/cancelled-popup-request"
+        ) {
+          try {
+            await signInWithRedirect(auth, provider);
+            return;
+          } catch (redirectErr) {
+            setAuthStatus(formatAuthError(redirectErr));
+          }
+        } else {
+          setAuthStatus(formatAuthError(err));
+        }
+      } finally {
+        signInBtn.disabled = false;
+      }
     };
 
     onAuthStateChanged(auth, async (user) => {
