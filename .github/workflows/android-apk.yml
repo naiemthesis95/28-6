@@ -25,6 +25,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Python & Pillow
+        run: pip install --quiet pillow
+
       - name: Scaffold Capacitor Android app
         run: |
           mkdir -p www
@@ -32,61 +35,52 @@ jobs:
           if [ ! -f package.json ]; then
             npm init -y
           fi
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android @capacitor-firebase/authentication
           cat > capacitor.config.json <<'EOF'
           {
             "appId": "com.naiem.corner286",
             "appName": "28.6",
-            "webDir": "www"
+            "webDir": "www",
+            "plugins": {
+              "FirebaseAuthentication": {
+                "skipNativeAuth": false,
+                "providers": ["google.com"]
+              }
+            }
           }
           EOF
           npx cap add android
-          npx cap copy android
+          npx cap sync android
 
-      - name: Sync custom app icon & name
+      - name: Sync custom app icon, name & back gesture
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import shutil
           import xml.etree.ElementTree as ET
+          from PIL import Image, ImageOps
 
           res_root = Path("android/app/src/main/res")
+
+          # 1. Update app name in strings.xml
           strings_xml = res_root / "values/strings.xml"
           if strings_xml.exists():
               tree = ET.parse(strings_xml)
               root = tree.getroot()
-              changed = False
               for elem in root.findall("string"):
-                  name = elem.attrib.get("name")
-                  if name in ("app_name", "title_activity_main"):
+                  if elem.attrib.get("name") in ("app_name", "title_activity_main"):
                       elem.text = "28.6"
-                      changed = True
-              if changed:
-                  tree.write(strings_xml, encoding="utf-8", xml_declaration=True)
-                  print("Updated strings.xml app_name -> 28.6")
+              tree.write(strings_xml, encoding="utf-8", xml_declaration=True)
+              print("Updated strings.xml -> 28.6")
 
-          # Prefer existing mipmap folders if present in the repo
-          for candidate_dir in (Path("res"), Path("assets/icons"), Path("icons")):
-              if (candidate_dir / "mipmap-mdpi").exists():
-                  for mipmap in res_root.glob("mipmap-*"):
-                      src_dir = candidate_dir / mipmap.name
-                      if src_dir.exists():
-                          for f in src_dir.iterdir():
-                              if f.is_file():
-                                  shutil.copy2(f, mipmap / f.name)
-                  print(f"Copied mipmap resources from {candidate_dir}")
-                  break
-          else:
-              candidates = [
-                  "icon.png", "logo.png", "favicon.png", "apple-touch-icon.png",
-                  "www/icon.png", "www/logo.png", "www/favicon.png", "www/apple-touch-icon.png",
-                  "assets/icon.png", "assets/logo.png"
-              ]
-              src_img = next((Path(p) for p in candidates if Path(p).is_file()), None)
-              if not src_img:
-                  print("No custom icon file found in repo; keeping Capacitor default icon.")
-                  raise SystemExit(0)
-
+          # 2. Resize & pad launcher icon (handles .png and .webp)
+          candidates = [
+              "icon.png", "logo.png", "favicon.png", "apple-touch-icon.png",
+              "www/icon.png", "www/logo.png", "www/favicon.png", "www/apple-touch-icon.png",
+              "assets/icon.png", "assets/logo.png"
+          ]
+          src_img = next((Path(p) for p in candidates if Path(p).is_file()), None)
+          if src_img:
               sizes = {
                   "mipmap-mdpi": 48,
                   "mipmap-hdpi": 72,
@@ -94,31 +88,59 @@ jobs:
                   "mipmap-xxhdpi": 144,
                   "mipmap-xxxhdpi": 192,
               }
-              try:
-                  from PIL import Image, ImageOps
-                  base = Image.open(src_img).convert("RGBA")
-                  for folder, px in sizes.items():
-                      out_dir = res_root / folder
-                      if not out_dir.exists():
-                          continue
-                      legacy = base.resize((px, px), Image.Resampling.LANCZOS)
-                      for name in ("ic_launcher.png", "ic_launcher_round.png"):
-                          legacy.save(out_dir / name)
+              base = Image.open(src_img).convert("RGBA")
+              for folder, px in sizes.items():
+                  out_dir = res_root / folder
+                  if not out_dir.exists():
+                      continue
+                  # Remove conflicting extensions first
+                  for old in out_dir.glob("ic_launcher*.*"):
+                      if old.suffix in (".png", ".webp"):
+                          old.unlink()
+                  legacy = base.resize((px, px), Image.Resampling.LANCZOS)
+                  legacy.save(out_dir / "ic_launcher.png")
+                  legacy.save(out_dir / "ic_launcher_round.png")
 
-                      fg_canvas = Image.new("RGBA", (px, px), (0, 0, 0, 0))
-                      inner = int(px * 0.66)
-                      fitted = ImageOps.contain(base, (inner, inner), Image.Resampling.LANCZOS)
-                      offset = ((px - fitted.width) // 2, (px - fitted.height) // 2)
-                      fg_canvas.alpha_composite(fitted, offset)
-                      fg_canvas.save(out_dir / "ic_launcher_foreground.png")
-                  print(f"Padded and resized {src_img} into mipmap-* folders")
-              except ImportError:
-                  for folder in sizes:
-                      out_dir = res_root / folder
-                      if out_dir.exists():
-                          for name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
-                              shutil.copy2(src_img, out_dir / name)
-                  print(f"Pillow unavailable; copied {src_img} without padding")
+                  fg_canvas = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+                  inner = int(px * 0.66)
+                  fitted = ImageOps.contain(base, (inner, inner), Image.Resampling.LANCZOS)
+                  offset = ((px - fitted.width) // 2, (px - fitted.height) // 2)
+                  fg_canvas.alpha_composite(fitted, offset)
+                  fg_canvas.save(out_dir / "ic_launcher_foreground.png")
+              print(f"Resized & padded {src_img} into mipmap-* folders")
+          else:
+              print("WARNING: No icon file found in repo.")
+
+          # 3. Patch MainActivity.java for Android back gesture
+          main_act = Path("android/app/src/main/java/com/naiem/corner286/MainActivity.java")
+          main_act.parent.mkdir(parents=True, exist_ok=True)
+          main_act.write_text("""package com.naiem.corner286;
+
+          import android.os.Bundle;
+          import androidx.activity.OnBackPressedCallback;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          if (bridge != null && bridge.getWebView() != null && bridge.getWebView().canGoBack()) {
+                              bridge.getWebView().goBack();
+                          } else {
+                              setEnabled(false);
+                              getOnBackPressedDispatcher().onBackPressed();
+                              setEnabled(true);
+                          }
+                      }
+                  });
+              }
+          }
+          """, encoding="utf-8")
+          print("Patched MainActivity.java with back gesture handler")
           PY
 
       - name: Inject google-services.json & keystore
