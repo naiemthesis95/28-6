@@ -853,59 +853,98 @@ function appendCustomNotes(box, match) {
   });
 }
 
+let cornerData = {};
+const cornerDrafts = {}, cornerOpen = new Set();
+const KEEP = [["1","1 day"],["7","1 week"],["30","1 month"],["365","1 year"],["0","Lifetime"]];
+const DAY_MS = 864e5;
+
+// new entries plus everything saved by the older version (kept for lifetime)
+function cornerEntries() {
+  const all = {}, who = (r) => r === "phool" ? "phool" : "bliss";
+  (state.cornerArchives || []).forEach((a, i) => {
+    const key = a.archiveKey || `old_${i}`, ts = Number((String(key).match(/\d{13}/) || [])[0]) || Date.parse(a.at) || 0;
+    all[key] = { byRole: who(a.byRole), title: a.title, text: a.text, dest: a.dest, at: ts };
+  });
+  ["bliss", "phool"].forEach((r) => CORNER_FIELDS[r].forEach((f) => {
+    const text = String(state.profiles?.[r]?.[f.key] || "").trim(), ts = Number(state.cornerMarkedAt?.[r]?.[f.key] || 0);
+    if (text) all[`field_${r}_${f.key}_${ts}`] = { byRole: r, title: f.label, text, dest: state.cornerPlacements?.[r]?.[f.key], at: ts };
+  }));
+  (state.customCornerNotes || []).forEach((n) => { all[`custom_${n.id || n.markedAt}`] = { byRole: who(n.byRole), title: n.title, text: n.text, dest: n.dest, at: Number(n.markedAt) || 0 }; });
+  Object.entries(cornerData).forEach(([id, e]) => { all[id] = { ...e, id }; });
+  const now = Date.now();
+  return Object.values(all).filter((e) => !e.expiresAt || e.expiresAt > now).sort((a, b) => b.at - a.at);
+}
+
+function entryCard(e) {
+  const card = document.createElement("div"); card.className = "shared-entry-card"; card.style.marginTop = "8px";
+  const until = e.expiresAt ? `until ${new Date(e.expiresAt).toLocaleDateString()}` : "lifetime";
+  card.innerHTML = `<div class="shared-entry-title">${escapeHtml(e.title || "Note")}</div><div class="shared-entry-line"><span class="shared-author">${nameOf(e.byRole)}:</span> ${escapeHtml(e.text || "")}</div><div class="small-muted">Kept ${until}</div>`;
+  if (e.id && e.byRole === currentUserRole) {
+    const rm = document.createElement("button"); rm.type = "button"; rm.className = "mini-btn"; rm.textContent = "Remove";
+    rm.onclick = () => { if (rm.textContent === "Remove") { rm.textContent = "Tap again to remove"; return; } write(`corner/${e.id}`, null).catch(() => showToast("Not removed")); };
+    card.appendChild(rm);
+  }
+  return card;
+}
+
+function renderByDate(box, list, empty) {
+  box.innerHTML = list.length ? "" : `<div class="empty-state">${empty}</div>`;
+  const groups = new Map();
+  list.forEach((e) => {
+    const day = e.at ? new Date(e.at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "Earlier";
+    if (!groups.has(day)) groups.set(day, []);
+    groups.get(day).push(e);
+  });
+  groups.forEach((items, day) => {
+    const det = document.createElement("details"), key = `${currentCornerTab}_${day}`;
+    det.open = cornerOpen.has(key);
+    det.innerHTML = `<summary>${escapeHtml(day)} (${items.length})<span>+</span></summary>`;
+    det.addEventListener("toggle", () => det.open ? cornerOpen.add(key) : cornerOpen.delete(key));
+    items.forEach((e) => det.appendChild(entryCard(e)));
+    box.appendChild(det);
+  });
+}
+
+function entryBox(key, label, placeholder, custom) {
+  const d = cornerDrafts[`${currentUserRole}_${key}`] ??= { title: "", text: "", keep: "0", open: false };
+  const det = document.createElement("details"); det.open = d.open;
+  det.innerHTML = `<summary>${escapeHtml(label)}<span>+</span></summary>${custom ? '<input data-t type="text" maxlength="60" placeholder="Heading">' : ""}<textarea rows="2" maxlength="300" placeholder="${escapeHtml(placeholder)}"></textarea><div class="small-muted">Keep for</div><select>${KEEP.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select><div style="display:flex;gap:8px;margin-top:8px"><button type="button" class="btn secondary" data-to="mine">Save to My Corner</button><button type="button" class="btn" data-to="our">Share to Our Corner</button></div>`;
+  const ta = det.querySelector("textarea"), sel = det.querySelector("select"), t = det.querySelector("[data-t]");
+  ta.value = d.text; sel.value = d.keep; if (t) { t.value = d.title; t.oninput = () => { d.title = t.value; }; }
+  ta.oninput = () => { d.text = ta.value; }; sel.onchange = () => { d.keep = sel.value; };
+  det.addEventListener("toggle", () => { d.open = det.open; });
+  det.querySelectorAll("[data-to]").forEach((b) => { b.onclick = () => {
+    const text = d.text.trim(); if (!text) return showToast("Write something first");
+    const at = Date.now(), days = Number(d.keep);
+    const entry = { byRole: currentUserRole, title: custom ? d.title.trim() || "Custom Note" : label, text, dest: b.dataset.to, at, expiresAt: days ? at + days * DAY_MS : 0 };
+    d.text = d.title = "";
+    write(`corner/${at}_${currentUserRole}`, entry).catch(() => { d.text = text; renderProfile(); showToast("Not saved"); });
+    renderProfile();
+  }; });
+  return det;
+}
+
 function renderProfile() {
-  promoteExpiredArchives(false);
   document.querySelectorAll("#profileSeg button").forEach((b) => b.classList.toggle("active", b.dataset.who === currentCornerTab));
   const banner = document.getElementById("cornerBanner"), acc = document.getElementById("accordions");
-  const saveBtn = document.getElementById("saveProfileBtn"), customBox = document.getElementById("customNoteBox");
+  const list = document.getElementById("previousArchivesList"), title = list.parentElement.querySelector(".section-title");
+  ["saveProfileBtn", "customNoteBox", "saveStatus"].forEach((id) => document.getElementById(id).classList.add("hidden"));
+  const entries = cornerEntries(), shared = entries.filter((e) => e.dest === "our");
   acc.innerHTML = "";
-
   if (currentCornerTab === "shared") {
-    banner.textContent = "Our Corner — entries shifted from My Corner by Bliss and Phool.";
-    saveBtn.classList.add("hidden"); customBox.classList.add("hidden");
-    let hasAny = false;
-    ["bliss", "phool"].forEach((role) => {
-      const label = role === "phool" ? "Phool" : "Bliss";
-      (CORNER_FIELDS[role] || []).forEach((f) => {
-        const val = String(state.profiles?.[role]?.[f.key] || "").trim();
-        if (state.cornerPlacements?.[role]?.[f.key] === "our" && state.ourCornerConfirmed?.[role]?.[f.key] && val) {
-          hasAny = true;
-          const card = document.createElement("div"); card.className = "shared-entry-card";
-          card.innerHTML = `<div class="shared-entry-title">${escapeHtml(f.label)}</div><div class="shared-entry-line"><span class="shared-author">${escapeHtml(label)}:</span> ${escapeHtml(val)}</div>`;
-          acc.appendChild(card);
-        }
-      });
-    });
-    const ours = (n) => n.dest === "our";
-    if ((state.customCornerNotes || []).some(ours)) { hasAny = true; appendCustomNotes(acc, ours); }
-    if (!hasAny) acc.innerHTML = `<div class="empty-state">No entries shifted to Our Corner yet.</div>`;
-    renderPreviousArchives(); return;
+    banner.textContent = "Our Corner — new entries stay here for 24 hours, then move to the archive.";
+    const fresh = shared.filter((e) => Date.now() - e.at < DAY_MS);
+    if (!fresh.length) acc.innerHTML = `<div class="empty-state">Nothing new in the last 24 hours.</div>`;
+    fresh.forEach((e) => acc.appendChild(entryCard(e)));
+    title.textContent = "Our Corner Archive";
+    renderByDate(list, shared.filter((e) => Date.now() - e.at >= DAY_MS), "Nothing archived yet.");
+    return;
   }
-
-  saveBtn.classList.remove("hidden"); customBox.classList.remove("hidden");
-  const fields = CORNER_FIELDS[currentUserRole] || CORNER_FIELDS.bliss;
-  const prof = state.profiles?.[currentUserRole] || {}, places = state.cornerPlacements?.[currentUserRole] || {};
-  banner.textContent = `My Corner (${currentUserRole === "phool" ? "Phool" : "Bliss"}) — marked entries archive after 24 hours.`;
-
-  fields.forEach((f, idx) => {
-    const mode = places[f.key] === "our" ? "our" : "mine";
-    const det = document.createElement("details"); if (idx === 0) det.open = true;
-    det.innerHTML = `<summary>${escapeHtml(f.label)}<span>+</span></summary><textarea data-field="${escapeHtml(f.key)}" rows="2" placeholder="${escapeHtml(f.placeholder)}">${escapeHtml(prof[f.key] || "")}</textarea><div class="corner-mode-bar"><span class="small-muted">${mode === "our" ? "Shifted to Our Corner" : "Kept in My Corner"}</span><button type="button" class="mini-btn ${mode === "our" ? "active" : ""}" data-place-toggle="${escapeHtml(f.key)}">${mode === "our" ? "Keep in My Corner" : "Shift to Our Corner"}</button></div>`;
-    det.querySelector("[data-place-toggle]")?.addEventListener("click", () => {
-      const ta = det.querySelector("textarea[data-field]");
-      const textVal = ta ? ta.value : (prof[f.key] || "");
-      state.profiles[currentUserRole] = { ...(state.profiles[currentUserRole] || {}), [f.key]: textVal };
-      const nextMode = mode === "our" ? "mine" : "our";
-      state.cornerPlacements[currentUserRole] = { ...(state.cornerPlacements[currentUserRole] || {}), [f.key]: nextMode };
-      state.cornerMarkedAt[currentUserRole] = { ...(state.cornerMarkedAt[currentUserRole] || {}), [f.key]: Date.now() };
-      state.ourCornerConfirmed[currentUserRole] = { ...(state.ourCornerConfirmed[currentUserRole] || {}), [f.key]: nextMode === "our" && Boolean(textVal.trim()) };
-      saveState(nextMode === "our" ? "Shifted to Our Corner" : "Kept in My Corner");
-      renderProfile();
-    });
-    acc.appendChild(det);
-  });
-  appendCustomNotes(acc, (n) => n.byRole === currentUserRole && n.dest !== "our");
-  renderStagedNotes(); renderPreviousArchives();
+  banner.textContent = `My Corner (${nameOf(currentUserRole)})`;
+  (CORNER_FIELDS[currentUserRole] || CORNER_FIELDS.bliss).forEach((f) => acc.appendChild(entryBox(f.key, f.label, f.placeholder)));
+  acc.appendChild(entryBox("custom", "Custom Note", "Write your custom note...", true));
+  title.textContent = "Saved in My Corner";
+  renderByDate(list, entries.filter((e) => e.dest !== "our" && e.byRole === currentUserRole), "Nothing saved yet.");
 }
 
 function escapeHtml(str) { return String(str).replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m])); }
@@ -1030,7 +1069,7 @@ NativeApp?.addListener("backButton", () => {
 });
 
 // Question of the day, Thinking of you, Open-later letters
-const QUESTIONS = ["What made you smile today?","Which memory of us do you replay most?","Where should we go together next?","What can I do to make this week easier?","What song reminds you of us?","What are you proud of lately?","Describe our perfect lazy day.","What food should we try together?","When did you last miss me?","What is one dream you haven't told me much about?"];
+const QUESTIONS = ["When did you first know you were falling for me?", "What is your favourite way to be kissed?", "Which touch of mine would you miss the most?", "What did you notice about me first?", "Where on your neck or shoulders do you melt?", "Describe our dream night in, start to finish.", "What do I do that you secretly find irresistible?", "Which song would you slow dance with me to?", "What outfit of mine makes you look twice?", "What would you whisper to me right now?", "Which memory of us still gives you butterflies?", "Slow morning or late night with me: which, and why?", "What scent makes you think of being close to me?", "How do you like to be held when you're tired?", "What compliment from me stays with you longest?", "What is a daydream about us you keep returning to?", "Where would you want our most romantic trip to be?", "What does my voice do to you late at night?", "Which part of my face do you love most?", "What small gesture makes you feel most wanted?", "If we had one rainy evening alone, what happens?", "What should I do the moment we next meet?", "Which look of mine tells you I want you close?", "What makes you feel most attractive around me?", "What kind of flirting works on you every time?", "What would our perfect date after dark look like?", "Which habit of mine do you find adorably attractive?", "When do you crave my closeness the most?", "What love letter line do you wish I'd say aloud?", "Forehead kiss, hand kiss or neck kiss: which wins?", "What is the boldest thing you want to tell me?", "How would you like to be woken up by me?", "What have I said that made you blush?", "Which of your features should I praise more?", "What would you cook for a candlelit night with me?", "What feels most intimate to you besides kissing?", "Where do you imagine us sitting close at sunset?", "What promise would you like us to make tonight?", "What do you want more of from me this month?", "Describe the hug you need from me in three words.", "What playful dare would you give me on our next date?", "What makes a moment between us feel electric?", "Which colour would you love to see me wear, and why?", "What is your favourite thing about our chemistry?", "What would you do with ten uninterrupted minutes with me?", "How can I make you feel more desired?", "What is one romantic first you still want with me?", "What do you think about just before sleeping beside your phone?", "Which pet name from me makes you weak?", "What would you want me to remember about tonight?", "What part of loving me surprised you?", "If you wrote our love story, how does chapter one start?", "What is your idea of a perfect slow dance?", "What makes you want to pull me closer?", "Which photo of us feels most romantic to you?", "What should our anniversary night feel like?", "What is something sweet you've wanted to ask for?", "When did you last catch yourself smiling about me?", "What kind of surprise would leave you breathless?", "What do you love about the way we look at each other?"];
 const FB_DB = () => import("https://www.gstatic.com/firebasejs/13.5.1/firebase-database.js");
 const other = () => currentUserRole === "phool" ? "bliss" : "phool";
 const nameOf = (r) => r === "phool" ? "Phool" : "Bliss";
@@ -1058,8 +1097,18 @@ const letterCard = makeCard(`<div style="font-weight:700">Open-later letters �
 document.getElementById("tabCorner").appendChild(letterCard);
 document.getElementById("profileSeg").addEventListener("click", () => renderLetters());
 
+// same shuffled order on both phones; every question is used once before any returns
+function questionFor(day) {
+  let seed = Math.floor(day / QUESTIONS.length) * 7919 + 286;
+  const order = [...QUESTIONS];
+  for (let i = order.length - 1; i > 0; i--) {
+    seed = (seed * 16807) % 2147483647;
+    const j = seed % (i + 1); [order[i], order[j]] = [order[j], order[i]];
+  }
+  return order[day % order.length];
+}
 function renderQ() {
-  const q = QUESTIONS[Math.floor(Date.parse(dayKey()) / 864e5) % QUESTIONS.length];
+  const q = questionFor(Math.floor(Date.parse(dayKey()) / 864e5));
   const a = qotd[dayKey()] || {}, mine = a[currentUserRole], theirs = a[other()];
   qCard.querySelector("[data-q]").textContent = q;
   qCard.querySelector("[data-form]").style.display = mine ? "none" : "";
@@ -1141,7 +1190,7 @@ function renderLetters() {
   });
 }
 function clearExtras() {
-  pokeBtn.style.display = "none"; document.getElementById("modeBadge").style.display = ""; extraUnsubs.forEach((u) => u()); extraUnsubs = []; qotd = {}; letters = {}; lastPoke = 0; pendingHearts = false;
+  pokeBtn.style.display = "none"; document.getElementById("modeBadge").style.display = ""; extraUnsubs.forEach((u) => u()); extraUnsubs = []; qotd = {}; letters = {}; cornerData = {}; moodLog = {}; moodPick = ""; lastPoke = 0; pendingHearts = false;
   Object.keys(opened).forEach((k) => delete opened[k]);
 }
 async function watchExtras() {
@@ -1152,6 +1201,8 @@ async function watchExtras() {
   pokeBtn.style.display = "";
   document.getElementById("modeBadge").style.display = "none";
   const on = (path, fn) => extraUnsubs.push(onValue(ref(dbInstance, `our_space/${path}`), (snap) => fn(snap.val())));
+  on("corner", (v) => { cornerData = v || {}; renderProfile(); });
+  on("moods", (v) => { moodLog = v || {}; renderMood(); });
   on("qotd", (v) => { qotd = v || {}; renderQ(); });
   extraUnsubs.push(onValue(ref(dbInstance, "letters"), (snap) => { letters = snap.val() || {}; renderLetters(); }));
   on(`poke/${other()}`, (v) => { if (v && v.at > lastPoke && Date.now() - v.at < 600000) { lastPoke = v.at; hearts(); } });
@@ -1159,6 +1210,34 @@ async function watchExtras() {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { Object.keys(opened).forEach((k) => delete opened[k]); renderLetters(); }
   else { renderQ(); renderLetters(); }
+});
+
+// Mood diary: our_space/moods/{date}/{role}
+const MOODS = [["😊","Happy"],["🥰","Loved"],["😌","Calm"],["😴","Tired"],["😔","Low"],["🤤","Craving"],["🥺","Missing you"],["😍","Romantic"],["😏","Playful"],["🤩","Excited"],["🤗","Need a hug"],["😣","Stressed"],["🤒","Unwell"],["😤","Annoyed"],["😭","Emotional"],["🙏","Grateful"]];
+let moodLog = {}, moodPick = "";
+const moodCard = makeCard(`<details data-mood-box><summary>Mood diary<span>+</span></summary><div data-faces style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px"></div><input data-note ${field} maxlength="200" placeholder="A line about today (optional)"><button ${btn} data-log>Log today</button><div data-history style="margin-top:10px"></div></details>`);
+document.querySelector("#tabCycle .orbit-hero").after(moodCard);
+const moodLine = (r, m) => `<div><strong>${nameOf(r)}:</strong> ${m ? escapeHtml(`${m.emoji} ${m.label}${m.note ? " — " + m.note : ""}`) : "no entry"}</div>`;
+function renderFaces() {
+  const mine = moodPick || moodLog[dayKey()]?.[currentUserRole]?.label;
+  moodCard.querySelector("[data-faces]").innerHTML = MOODS.map(([e, l]) => `<button type="button" data-mood="${l}" style="min-width:0;padding:8px 0;border-radius:14px;border:2px solid ${mine === l ? "var(--pink)" : "transparent"};background:rgba(255,123,172,0.12);color:inherit"><div style="font-size:24px">${e}</div><div style="font-size:11px">${l}</div></button>`).join("");
+}
+function renderMood() {
+  renderFaces();
+  const box = moodCard.querySelector("[data-history]"), wasOpen = box.querySelector("details")?.open;
+  const today = moodLog[dayKey()] || {}, past = Object.keys(moodLog).filter((d) => d !== dayKey()).sort().reverse();
+  box.innerHTML = moodLine("bliss", today.bliss) + moodLine("phool", today.phool) + (past.length ? `<details ${wasOpen ? "open" : ""}><summary>Past days (${past.length})<span>+</span></summary>${past.map((d) => `<div style="margin-top:8px"><div class="small-muted">${escapeHtml(d)}</div>${moodLine("bliss", moodLog[d].bliss)}${moodLine("phool", moodLog[d].phool)}</div>`).join("")}</details>` : "");
+}
+moodCard.addEventListener("click", (ev) => {
+  const face = ev.target.closest("[data-mood]");
+  if (face) { moodPick = face.dataset.mood; renderFaces(); return; }
+  if (!ev.target.closest("[data-log]")) return;
+  const label = moodPick || moodLog[dayKey()]?.[currentUserRole]?.label;
+  if (!label) return showToast("Pick a mood first");
+  const note = moodCard.querySelector("[data-note]");
+  const text = note.value.trim() || moodLog[dayKey()]?.[currentUserRole]?.note || "";
+  write(`moods/${dayKey()}/${currentUserRole}`, { emoji: MOODS.find((m) => m[1] === label)[0], label, note: text })
+    .then(() => { note.value = ""; moodPick = ""; renderFaces(); showToast("Mood logged"); }).catch(() => showToast("Mood not saved"));
 });
 
 // Event bindings
